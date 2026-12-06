@@ -423,6 +423,8 @@ func TestSafeURL(t *testing.T) {
 		"file:///etc/passwd":              false,
 		"https://x.test/\x1b]8;;evil\x07": false,
 		"https://x.test/\x1b[2J":          false,
+		"https://x.test/\x9b2J":           false, // a raw 8-bit CSI byte
+		"https://x.test/é":                false, // not ASCII: no link
 	} {
 		if got := safeURL(u); got != want {
 			t.Errorf("safeURL(%q) = %v, want %v", u, got, want)

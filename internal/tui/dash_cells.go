@@ -133,11 +133,17 @@ func highlightMatch(s, filter string, style lipgloss.Style) string {
 }
 
 // safeURL reports whether u may go in a terminal hyperlink: http or https,
-// with no control characters that could end the link's escape sequence early
-// and smuggle in others. Check URLs come from whatever reports the status.
+// printable ASCII only. A control byte (or a raw 0x80–0x9f byte, which some
+// terminals read as one) could end the link's escape sequence early and
+// smuggle in others. Check URLs come from whatever reports the status.
 func safeURL(u string) bool {
-	if u == "" || strings.ContainsFunc(u, isControl) {
+	if u == "" {
 		return false
+	}
+	for i := 0; i < len(u); i++ {
+		if u[i] <= 0x20 || u[i] >= 0x7f {
+			return false
+		}
 	}
 	p, err := url.Parse(u)
 	return err == nil && (p.Scheme == "https" || p.Scheme == "http") && p.Host != ""

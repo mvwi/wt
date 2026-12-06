@@ -2,6 +2,10 @@ package github
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -189,5 +193,103 @@ func TestChecksUnmarshal(t *testing.T) {
 	}
 	if s := getCISummary(cs); s.Total != 2 || s.Fail != 2 {
 		t.Errorf("summary = %+v", s)
+	}
+}
+
+// fakeGH puts a `gh` on PATH that answers `pr list --search "head:a head:b"`
+// with one PR per head, numbered by the digits in its name. It logs how many
+// copies of itself were running at once, and fails any search naming "boom".
+func fakeGH(t *testing.T) (logPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	logPath = filepath.Join(dir, "log")
+	script := `#!/bin/sh
+dir=` + dir + `
+touch "$dir/run.$$"
+ls "$dir" | grep -c '^run\.' >> "$dir/log"
+for q; do :; done
+sleep 0.1
+rm -f "$dir/run.$$"
+case "$q" in *boom*) echo "search exploded" >&2; exit 1;; esac
+out=""
+for term in $q; do
+  head=${term#head:}
+  out="$out${out:+,}{\"number\":$(echo "$head" | tr -dc 0-9),\"headRefName\":\"$head\"}"
+done
+echo "[$out]"
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return logPath
+}
+
+func TestListPRsRunsSearchesInParallel(t *testing.T) {
+	logPath := fakeGH(t)
+	if !IsAvailable() {
+		t.Skip("no gh on PATH")
+	}
+
+	heads := make([]string, 60)
+	for i := range heads {
+		heads[i] = fmt.Sprintf("someone/feature-branch-1%03d", i)
+	}
+	searches := SearchCount(heads)
+	if searches < 2*searchWorkers {
+		t.Fatalf("only %d searches; the test needs more than the pool holds", searches)
+	}
+
+	prs, err := ListPRs("merged", heads...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prs) != len(heads) {
+		t.Fatalf("got %d PRs, want %d", len(prs), len(heads))
+	}
+	for i, pr := range prs {
+		if pr.HeadRefName != heads[i] || pr.Number != 1000+i {
+			t.Fatalf("PR %d is %+v, want head %s: results must keep the order of heads", i, pr, heads[i])
+		}
+	}
+
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := strings.Fields(string(log))
+	if len(counts) != searches {
+		t.Errorf("gh ran %d times, want %d", len(counts), searches)
+	}
+	peak := 0
+	for _, c := range counts {
+		n, _ := strconv.Atoi(c)
+		peak = max(peak, n)
+	}
+	if peak < 2 || peak > searchWorkers {
+		t.Errorf("peak of %d searches at once, want 2 to %d", peak, searchWorkers)
+	}
+
+	// One search fits one state call, as it always did.
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	if prs, err := ListPRs("merged", heads[:3]...); err != nil || len(prs) != 3 {
+		t.Fatalf("small list: got %d PRs, err %v", len(prs), err)
+	}
+	if log, _ := os.ReadFile(logPath); len(strings.Fields(string(log))) != 1 {
+		t.Errorf("3 branches took %d gh calls, want 1", len(strings.Fields(string(log))))
+	}
+
+	// A failed search fails the call and stops new searches from starting.
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	heads[0] = "someone/boom"
+	if _, err := ListPRs("merged", heads...); err == nil || !strings.Contains(err.Error(), "search exploded") {
+		t.Fatalf("got err %v, want the failed search's message", err)
+	}
+	if log, _ := os.ReadFile(logPath); len(strings.Fields(string(log))) >= searches {
+		t.Errorf("all %d searches ran after the first one failed", searches)
 	}
 }

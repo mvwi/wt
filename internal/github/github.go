@@ -2,12 +2,15 @@ package github
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 var (
@@ -226,18 +229,42 @@ func ListPRs(state string, heads ...string) ([]PR, error) {
 	if len(heads) == 0 {
 		return listPRs(append(args, "--limit", "50")...)
 	}
-	var all []PR
-	for _, q := range headQueries(heads) {
-		// shortcut: head: is a prefix match on GitHub, so a short branch name can
-		// pull in extra PRs and crowd out the limit; callers match exactly.
-		prs, err := listPRs(append(args, "--limit", "100", "--search", q)...)
-		if err != nil {
-			return nil, err
+	// One search holds only a handful of branches, so a big workspace needs
+	// many. They run a few at a time; results keep the order of heads.
+	queries := headQueries(heads)
+	results := make([][]PR, len(queries))
+	errs := make([]error, len(queries))
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, searchWorkers)
+	for i, q := range queries {
+		slots <- struct{}{}
+		if failed.Load() {
+			<-slots
+			break
 		}
-		all = append(all, prs...)
+		wg.Go(func() {
+			defer func() { <-slots }()
+			// shortcut: head: is a prefix match on GitHub, so a short branch name can
+			// pull in extra PRs and crowd out the limit; callers match exactly.
+			results[i], errs[i] = listPRs(slices.Concat(args, []string{"--limit", "100", "--search", q})...)
+			if errs[i] != nil {
+				failed.Store(true)
+			}
+		})
 	}
-	return all, nil
+	wg.Wait()
+	if err := cmp.Or(errs...); err != nil {
+		return nil, err
+	}
+	return slices.Concat(results...), nil
 }
+
+// searchWorkers is how many searches ListPRs runs at once for one state.
+// Callers ask for the three states in parallel, so up to three times this
+// many requests are in flight: enough to cut the wait, and far below
+// GitHub's limit on concurrent requests.
+const searchWorkers = 4
 
 func listPRs(args ...string) ([]PR, error) {
 	out, err := runGH(args...)

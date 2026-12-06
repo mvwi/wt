@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -133,26 +134,66 @@ func runList(cmd *cobra.Command, args []string) error {
 	return runListTerminal(ctx, cwd, worktrees)
 }
 
+// forEachParallel calls fn(i) for every i in [0, n) on a small worker pool and
+// waits for all of them. Per-worktree git calls go through here so a workspace
+// with hundreds of worktrees isn't one long queue of processes; fn must only
+// write to its own slot.
+func forEachParallel(n int, fn func(i int)) {
+	workers := min(n, max(2, min(runtime.NumCPU(), 8)))
+	if workers <= 1 {
+		for i := range n {
+			fn(i)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range workers {
+		wg.Go(func() {
+			for i := range next {
+				fn(i)
+			}
+		})
+	}
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+}
+
 // collectWorktreeInfos gathers branch/status data for all worktrees.
 func collectWorktreeInfos(ctx *cmdContext, cwd string, worktrees []git.Worktree) ([]worktreeInfo, []string) {
-	var infos []worktreeInfo
-	var featureBranches []string
+	infos := make([]worktreeInfo, len(worktrees))
 
+	// Ahead/behind and commit age for every checked-out branch come from one
+	// git call, started now and read by the workers once their status is done.
+	var batch []string
 	for _, wt := range worktrees {
-		short := ctx.shortName(wt.Path)
+		if wt.Branch != "" && !ctx.isBaseBranch(wt.Branch) {
+			batch = append(batch, wt.Branch)
+		}
+	}
+	var stats map[string]git.BranchStat
+	statsDone := make(chan struct{})
+	go func() {
+		defer close(statsDone)
+		stats, _ = git.BranchStats(ctx.baseRef(), batch)
+	}()
+
+	forEachParallel(len(worktrees), func(i int) {
+		wt := worktrees[i]
 
 		branch := wt.Branch
 		if branch == "" {
 			branch, _ = git.CurrentBranchIn(wt.Path)
 		}
 
-		isCurrent := wt.Path == cwd || isSubpath(cwd, wt.Path)
-
 		info := worktreeInfo{
 			Path:      wt.Path,
-			ShortName: short,
+			ShortName: ctx.shortName(wt.Path),
 			Branch:    branch,
-			IsCurrent: isCurrent,
+			IsCurrent: wt.Path == cwd || isSubpath(cwd, wt.Path),
 		}
 
 		// Dirty count for all worktrees
@@ -161,18 +202,32 @@ func collectWorktreeInfos(ctx *cmdContext, cwd string, worktrees []git.Worktree)
 		}
 
 		if !ctx.isBaseBranch(branch) {
-			info.Age = git.LastCommitAge(wt.Path)
-			ab, err := git.GetAheadBehindIn(wt.Path, ctx.baseRef())
-			if err == nil {
-				info.Behind = ab.Behind
-				info.Ahead = ab.Ahead
+			<-statsDone
+			// The batch describes branch tips, so it only stands in for HEAD
+			// when HEAD is on the branch. A detached worktree (mid-rebase,
+			// say), old git or a missing base asks its own worktree.
+			if st, ok := stats[wt.Branch]; ok && wt.Branch != "" {
+				info.Age = git.RelativeAge(st.CommitTime)
+				info.Behind = st.Behind
+				info.Ahead = st.Ahead
+			} else {
+				info.Age = git.LastCommitAge(wt.Path)
+				if ab, err := git.GetAheadBehindIn(wt.Path, ctx.baseRef()); err == nil {
+					info.Behind = ab.Behind
+					info.Ahead = ab.Ahead
+				}
 			}
-			featureBranches = append(featureBranches, branch)
 		}
 
-		infos = append(infos, info)
-	}
+		infos[i] = info
+	})
 
+	var featureBranches []string
+	for _, info := range infos {
+		if !ctx.isBaseBranch(info.Branch) {
+			featureBranches = append(featureBranches, info.Branch)
+		}
+	}
 	return infos, featureBranches
 }
 
@@ -419,23 +474,39 @@ func runListTerminal(ctx *cmdContext, cwd string, worktrees []git.Worktree) erro
 	ui.DimF("%s\n", header)
 	ui.DimF("  %s\n", strings.Repeat("─", utf8.RuneCountInString(header)-2))
 
+	// Each row needs one more look at its worktree: unpushed commits when a
+	// PR is open, staleness when none is. Gathered up front, in parallel.
+	stale := make([]bool, len(infos))
+	unpushed := make([]int, len(infos))
+	if showPR {
+		forEachParallel(len(infos), func(i int) {
+			info := infos[i]
+			switch {
+			case ctx.isBaseBranch(info.Branch):
+			case github.FindPRForBranch(openPRs, info.Branch) != nil:
+				unpushed[i] = git.UnpushedCountIn(info.Path)
+			default:
+				// Stale: no recent activity and no open PR. Needs PR data, or
+				// every quiet branch would look stale.
+				stale[i] = git.WorktreeAgeDays(info.Path) >= staleThreshold
+			}
+		})
+	}
+
 	var table strings.Builder
 	hasStale := false
 
-	for _, info := range infos {
+	for i, info := range infos {
 		if ctx.isBaseBranch(info.Branch) {
 			continue
 		}
 
 		var openPR, mergedPR, closedPR *github.PR
-		isStale := false
+		isStale := stale[i]
 		if showPR {
 			openPR = github.FindPRForBranch(openPRs, info.Branch)
 			mergedPR = github.FindPRForBranch(mergedPRs, info.Branch)
 			closedPR = github.FindPRForBranch(closedPRs, info.Branch)
-			// Stale: no recent activity and no open PR. Needs PR data, or
-			// every quiet branch would look stale.
-			isStale = git.WorktreeAgeDays(info.Path) >= staleThreshold && openPR == nil
 		}
 
 		// Dim the entire row if stale
@@ -475,7 +546,7 @@ func runListTerminal(ctx *cmdContext, cwd string, worktrees []git.Worktree) erro
 			row.WriteString(" ")
 			switch {
 			case openPR != nil:
-				row.WriteString(openPRStatus(openPR, info.Path))
+				row.WriteString(openPRStatus(openPR, unpushed[i]))
 			case mergedPR != nil:
 				fmt.Fprintf(row, "%s %s   %s", ui.Blue(fmt.Sprintf("%-6s", fmt.Sprintf("#%d", mergedPR.Number))), ui.Green("merged"), ui.Yellow("stale"))
 				hasStale = true
@@ -558,7 +629,7 @@ func buildSyncStr(behind, ahead int) string {
 }
 
 // openPRStatus renders the PR, Review, and CI cells for an open PR.
-func openPRStatus(pr *github.PR, wtPath string) string {
+func openPRStatus(pr *github.PR, unpushed int) string {
 	var b strings.Builder
 	b.WriteString(ui.Blue(fmt.Sprintf("%-6s", fmt.Sprintf("#%d", pr.Number))) + " ")
 
@@ -597,7 +668,7 @@ func openPRStatus(pr *github.PR, wtPath string) string {
 		b.WriteString(ui.Green(ci))
 	}
 
-	if unpushed := git.UnpushedCountIn(wtPath); unpushed > 0 {
+	if unpushed > 0 {
 		b.WriteString(" " + ui.Magenta(fmt.Sprintf("%s%d", ui.PushUp, unpushed)))
 	}
 	return b.String()

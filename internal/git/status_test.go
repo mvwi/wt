@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 // The first porcelain line of a modified tracked file starts with a space.
@@ -133,5 +134,54 @@ func TestUnsavedCountIn(t *testing.T) {
 	run("branch", "--unset-upstream")
 	if n := UnsavedCountIn(dir, "origin/main"); n != 3 {
 		t.Errorf("missing base, no upstream: got %d, want 3", n)
+	}
+}
+
+// Plain `git status` takes index.lock to save its refreshed stat cache, which
+// can fail a commit running in that worktree. With the lock already held, a
+// status that needed it would warn or fail; ours must not notice.
+func TestStatusTakesNoIndexLock(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := RunIn(dir, append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("init", "-q")
+	file := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(file, []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "a.txt")
+	run("commit", "-q", "-m", "add")
+
+	// Make the index stat-dirty so plain status would want to rewrite it.
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(file, future, future); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(dir, ".git", "index")
+	before, err := os.Stat(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := StatusPorcelainIn(dir); err != nil {
+		t.Fatal(err)
+	}
+	if HasChangesIn(dir) {
+		t.Error("touching a file is not a change")
+	}
+	if _, err := StatusShortIn(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := os.Stat(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.ModTime().Equal(before.ModTime()) || after.Size() != before.Size() {
+		t.Error("status rewrote the index, so it took index.lock")
 	}
 }

@@ -73,3 +73,54 @@ func TestParseReflogTime(t *testing.T) {
 		})
 	}
 }
+
+func TestBranchStats(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := RunIn(dir, append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	run("commit", "-q", "--allow-empty", "-m", "init")
+	run("checkout", "-q", "-b", "me/feat")
+	run("commit", "-q", "--allow-empty", "-m", "a")
+	run("commit", "-q", "--allow-empty", "-m", "b")
+	run("checkout", "-q", "main")
+	run("commit", "-q", "--allow-empty", "-m", "main moves")
+	run("branch", "fresh")
+
+	stats, err := BranchStats("main", []string{"me/feat", "fresh", "gone"})
+	if err != nil {
+		// %(ahead-behind) needs git 2.41; callers fall back per worktree.
+		t.Skipf("git too old for %%(ahead-behind): %v", err)
+	}
+	if got := stats["me/feat"].AheadBehind; got != (AheadBehind{Ahead: 2, Behind: 1}) {
+		t.Errorf("me/feat: got %+v, want ahead 2 behind 1", got)
+	}
+	if got := stats["fresh"].AheadBehind; got != (AheadBehind{}) {
+		t.Errorf("fresh: got %+v, want 0/0", got)
+	}
+	if _, ok := stats["gone"]; ok {
+		t.Error("a branch that doesn't exist should be left out")
+	}
+	if age := time.Since(stats["me/feat"].CommitTime); age < 0 || age > time.Minute {
+		t.Errorf("me/feat commit time is %v ago, want just now", age)
+	}
+
+	// Must agree with the per-worktree call it replaces.
+	run("checkout", "-q", "me/feat")
+	want, err := GetAheadBehindIn(dir, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stats["me/feat"].AheadBehind; got != want {
+		t.Errorf("batch %+v disagrees with GetAheadBehindIn %+v", got, want)
+	}
+
+	if _, err := BranchStats("no-such-base", []string{"me/feat"}); err == nil {
+		t.Error("a base that doesn't resolve should be an error, so callers fall back")
+	}
+}

@@ -100,27 +100,33 @@ func runPrune(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// Stale but holds work that exists nowhere else — track separately.
+	// A merged or closed PR says nothing about what came after it.
+	holds := make([]string, len(candidates))
+	forEachParallel(len(candidates), func(i int) {
+		wt := candidates[i]
+		if reasons[wt.Branch] == "" {
+			return
+		}
+		if git.HasChangesIn(wt.Path) {
+			holds[i] = "has uncommitted changes"
+		} else if n := git.UnsavedCountIn(wt.Path, ctx.baseRef()); n > 0 {
+			holds[i] = fmt.Sprintf("has %d %s commit(s)", n, ctx.unsavedLabel())
+		}
+	})
+
 	var stale []staleWorktree
 	var skippedDirty []staleWorktree
 
-	for _, wt := range candidates {
+	for i, wt := range candidates {
 		reason := reasons[wt.Branch]
-		if reason == "" {
-			continue
+		switch {
+		case reason == "":
+		case holds[i] != "":
+			skippedDirty = append(skippedDirty, staleWorktree{wt.Path, wt.Branch, reason, holds[i]})
+		default:
+			stale = append(stale, staleWorktree{Path: wt.Path, Branch: wt.Branch, Reason: reason})
 		}
-
-		// Stale but holds work that exists nowhere else — track separately.
-		// A merged or closed PR says nothing about what came after it.
-		if git.HasChangesIn(wt.Path) {
-			skippedDirty = append(skippedDirty, staleWorktree{wt.Path, wt.Branch, reason, "has uncommitted changes"})
-			continue
-		}
-		if n := git.UnsavedCountIn(wt.Path, ctx.baseRef()); n > 0 {
-			skippedDirty = append(skippedDirty, staleWorktree{wt.Path, wt.Branch, reason, fmt.Sprintf("has %d %s commit(s)", n, ctx.unsavedLabel())})
-			continue
-		}
-
-		stale = append(stale, staleWorktree{Path: wt.Path, Branch: wt.Branch, Reason: reason})
 	}
 
 	git.PruneWorktrees()

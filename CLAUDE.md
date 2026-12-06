@@ -60,6 +60,8 @@ internal/
     config.go                Load config with defaults, Effective* methods
   update/                    Version update checking
     check.go                 Daily update check + banner display
+scripts/
+  bench-worktrees.sh         Time `wt list` on throwaway repos with N worktrees (-b to compare binaries)
 ```
 
 ## Key Patterns
@@ -99,6 +101,14 @@ With `local_base = true`, `ctx.baseRef()` returns the local base branch (`main`)
 
 ### The discard guard counts commits that exist only on the branch
 `close`, `prune` and the dashboard ask before losing commits counted by `git.UnsavedCountIn(path, ctx.baseRef())`: commits on neither the trunk nor the upstream. Don't use `UnpushedCountIn` for this: it is 0 for a branch with no upstream. Label the count with `ctx.unsavedLabel()` ("unlanded" with local_base, else "unpushed").
+
+### Scale: hundreds of worktrees, agents committing in them
+Anything that looks at every worktree must hold up at 200 of them without costing a small workspace anything. Three rules:
+- Per-worktree git calls run through `forEachParallel` (list.go), each writing only its own slot so rows keep worktree order. Never loop over worktrees spawning git serially.
+- Facts about branches come from one call for all of them: `git.BranchStats` gives ahead/behind and commit time via `for-each-ref`. It errors on git older than 2.41 or a base that doesn't resolve, and it describes branch tips, so `collectWorktreeInfos` falls back to the per-worktree calls then and for a detached HEAD.
+- `git status` goes through `statusArgs` (status.go), which passes `--no-optional-locks`. Plain status takes `index.lock`, and a wt command reading a worktree would make a commit running there fail.
+
+Check changes here with `scripts/bench-worktrees.sh -b old/wt -b new/wt 1 5 50 200`.
 
 ### Configuration: zero-config with full override
 `.wt.toml` is optional. Defaults: `base_branch = "main"`, `remote = "origin"`, `branch_prefix` = git username. Config is loaded from the main worktree root (not cwd). See `config.go` for all fields.

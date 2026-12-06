@@ -18,9 +18,17 @@ func (f FileChange) IsRename() bool {
 	return strings.Contains(f.Status, "R")
 }
 
+// statusArgs builds a `git status` call that takes no optional locks. Plain
+// status grabs index.lock to save its refreshed stat cache, so a wt command
+// looking at a worktree could make a commit running there fail with
+// "index.lock: File exists".
+func statusArgs(args ...string) []string {
+	return append([]string{"--no-optional-locks", "status"}, args...)
+}
+
 // HasChanges returns true if the working tree has uncommitted changes.
 func HasChanges() bool {
-	out, err := Run("status", "--porcelain")
+	out, err := Run(statusArgs("--porcelain")...)
 	if err != nil {
 		return false
 	}
@@ -29,7 +37,7 @@ func HasChanges() bool {
 
 // HasChangesIn returns true if a specific worktree has uncommitted changes.
 func HasChangesIn(dir string) bool {
-	out, err := RunIn(dir, "status", "--porcelain")
+	out, err := RunIn(dir, statusArgs("--porcelain")...)
 	if err != nil {
 		return false
 	}
@@ -44,7 +52,7 @@ func StatusShort() (string, error) {
 // StatusShortIn returns short status for a directory. It keeps the leading
 // space of " M file" lines so the columns line up.
 func StatusShortIn(dir string) (string, error) {
-	out, err := runRawIn(dir, "status", "--short")
+	out, err := runRawIn(dir, statusArgs("--short")...)
 	return strings.TrimRight(out, "\n"), err
 }
 
@@ -57,7 +65,7 @@ func StatusPorcelain() ([]FileChange, error) {
 // Uses -uall to list individual files inside untracked directories,
 // rather than collapsing them into a single directory entry.
 func StatusPorcelainIn(dir string) ([]FileChange, error) {
-	out, err := runRawIn(dir, "status", "--porcelain", "-z", "-uall")
+	out, err := runRawIn(dir, statusArgs("--porcelain", "-z", "-uall")...)
 	if err != nil {
 		return nil, err
 	}

@@ -117,6 +117,52 @@ func GetAheadBehindIn(dir, remoteRef string) (AheadBehind, error) {
 	return ab, nil
 }
 
+// BranchStat is a branch's distance from a base ref and its tip's commit time.
+type BranchStat struct {
+	AheadBehind
+	CommitTime time.Time
+}
+
+// BranchStats returns ahead/behind against base and the tip commit time for
+// each named local branch, from one git call however many branches there are.
+// A branch that doesn't exist is left out of the map.
+//
+// It fails on git older than 2.41 (no %(ahead-behind)) and when base doesn't
+// resolve; callers fall back to GetAheadBehindIn and LastCommitAge per worktree.
+func BranchStats(base string, branches []string) (map[string]BranchStat, error) {
+	stats := make(map[string]BranchStat, len(branches))
+	if len(branches) == 0 {
+		return stats, nil
+	}
+	args := []string{"for-each-ref", "--format=%(ahead-behind:" + base + ") %(committerdate:unix) %(refname)"}
+	for _, b := range branches {
+		args = append(args, "refs/heads/"+b)
+	}
+	out, err := Run(args...)
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if line == "" {
+			continue
+		}
+		var st BranchStat
+		var ts int64
+		var ref string
+		if _, err := fmt.Sscan(line, &st.Ahead, &st.Behind, &ts, &ref); err != nil {
+			return nil, fmt.Errorf("invalid for-each-ref line %q: %w", line, err)
+		}
+		st.CommitTime = time.Unix(ts, 0)
+		stats[strings.TrimPrefix(ref, "refs/heads/")] = st
+	}
+	return stats, nil
+}
+
+// RelativeAge formats the time since t the way LastCommitAge does.
+func RelativeAge(t time.Time) string {
+	return formatRelativeAge(time.Since(t))
+}
+
 // RevCount returns the number of commits in a revision range like "a..b".
 func RevCount(rng string) (int, error) {
 	out, err := Run("rev-list", "--count", rng)

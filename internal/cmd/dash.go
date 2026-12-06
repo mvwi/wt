@@ -289,8 +289,21 @@ func gatherDashItems(ctx *cmdContext, cwd string) ([]tui.DashItem, error) {
 
 	staleThreshold := ctx.Config.EffectiveStaleThreshold()
 
+	// Staleness and the unsaved-commit count each ask the worktree itself.
+	ageDays := make([]int, len(infos))
+	unsaved := make([]int, len(infos))
+	forEachParallel(len(infos), func(i int) {
+		if ctx.isBaseBranch(infos[i].Branch) {
+			return
+		}
+		ageDays[i] = git.WorktreeAgeDays(infos[i].Path)
+		// Commits on neither the base nor the upstream are the data-loss
+		// signal for close, so count them for every non-base worktree.
+		unsaved[i] = git.UnsavedCountIn(infos[i].Path, ctx.baseRef())
+	})
+
 	items := make([]tui.DashItem, 0, len(infos))
-	for _, info := range infos {
+	for i, info := range infos {
 		isBase := ctx.isBaseBranch(info.Branch)
 
 		item := tui.DashItem{
@@ -311,12 +324,8 @@ func gatherDashItems(ctx *cmdContext, cwd string) ([]tui.DashItem, error) {
 			mergedPR := github.FindPRForBranch(mergedPRs, info.Branch)
 			closedPR := github.FindPRForBranch(closedPRs, info.Branch)
 
-			daysAgo := git.WorktreeAgeDays(info.Path)
-			item.StaleDimmed = daysAgo >= staleThreshold && openPR == nil
-
-			// Commits on neither the base nor the upstream are the data-loss
-			// signal for close, so count them for every non-base worktree.
-			item.Unpushed = git.UnsavedCountIn(info.Path, ctx.baseRef())
+			item.StaleDimmed = ageDays[i] >= staleThreshold && openPR == nil
+			item.Unpushed = unsaved[i]
 
 			switch {
 			case openPR != nil:

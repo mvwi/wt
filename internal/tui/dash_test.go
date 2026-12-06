@@ -467,3 +467,17 @@ func TestDashStripsControlFromOutsideText(t *testing.T) {
 		t.Errorf("PRBody = %q: newlines should stay, control characters go", d.PRBody)
 	}
 }
+
+func TestDashErrorsAndCopyStripControl(t *testing.T) {
+	m := newDashModel(DashConfig{Initial: []DashItem{{Path: "/r/a", ShortName: "a", Branch: "me/a\u009b2J"}}})
+	m.rebases["/r/a"] = &dashRebaseState{phase: "running"}
+	next, _ := m.Update(dashRebaseDoneMsg{path: "/r/a", err: fmt.Errorf("conflict in x\x1b]8;;evil\x07")})
+	m = next.(dashModel)
+	if strings.ContainsAny(m.rebases["/r/a"].errMsg, "\x1b\x07") {
+		t.Errorf("errMsg kept control characters: %q", m.rebases["/r/a"].errMsg)
+	}
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if cmd != nil || !strings.HasPrefix(next.(dashModel).flash, "won't copy") {
+		t.Errorf("copied a branch with control characters: flash %q", next.(dashModel).flash)
+	}
+}

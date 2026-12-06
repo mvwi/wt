@@ -608,7 +608,7 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			st.phase = "failed"
-			st.errMsg = msg.err.Error()
+			st.errMsg = stripControl(msg.err.Error()) // git output can carry names
 			return m, nil
 		}
 		st.phase = "done"
@@ -632,7 +632,7 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			st.phase = "failed"
-			st.errMsg = msg.err.Error()
+			st.errMsg = stripControl(msg.err.Error()) // git output can carry names
 			return m, nil
 		}
 		st.phase = "done"
@@ -778,7 +778,11 @@ func (m dashModel) copySelection() (tea.Model, tea.Cmd) {
 	if text == "" {
 		return m, nil
 	}
-	m.flash = "copied " + stripControl(text)
+	if text != stripControl(text) {
+		m.flash = "won't copy a name with control characters in it"
+		return m, nil
+	}
+	m.flash = "copied " + text
 	return m, tea.SetClipboard(text)
 }
 
@@ -1439,7 +1443,7 @@ func (m dashModel) render() ([]string, map[int]string) {
 	default:
 		status := buildStatusLine(m)
 		if m.flash != "" {
-			status = dStyleYellow.Render(truncate(m.flash, ruleWidth/2))
+			status = dStyleYellow.Render(truncate(stripControl(m.flash), ruleWidth/2))
 		}
 		for _, line := range layoutFooter(footerKeys(m), status, ruleWidth) {
 			footer = append(footer, "  "+line)
@@ -1784,7 +1788,7 @@ func renderHelp(focus focusPane) string {
 
 func buildStatusLine(m dashModel) string {
 	if m.lastErr != nil {
-		return dStyleRed.Render("refresh failed: " + truncate(m.lastErr.Error(), 30))
+		return dStyleRed.Render("refresh failed: " + truncate(stripControl(m.lastErr.Error()), 30))
 	}
 	if m.refreshing {
 		return dStyleDim.Render("refreshing…")
@@ -1921,7 +1925,7 @@ func (m dashModel) renderDetail(width, bodyMax int) string {
 		return b.String()
 	}
 	if cache.err != nil {
-		fmt.Fprintf(&b, "  %s\n", dStyleRed.Render("detail unavailable: "+truncate(cache.err.Error(), width-22)))
+		fmt.Fprintf(&b, "  %s\n", dStyleRed.Render("detail unavailable: "+truncate(stripControl(cache.err.Error()), width-22)))
 		return b.String()
 	}
 
@@ -2024,7 +2028,7 @@ func (m dashModel) renderCommitDetail(width, maxLines int) string {
 	if cache.err != nil {
 		fmt.Fprintf(&b, "  %s    %s\n",
 			dStyleSection.Render("COMMIT"),
-			dStyleRed.Render("error: "+truncate(cache.err.Error(), width-20)),
+			dStyleRed.Render("error: "+truncate(stripControl(cache.err.Error()), width-20)),
 		)
 		return b.String()
 	}

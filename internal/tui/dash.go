@@ -758,7 +758,7 @@ func (m dashModel) setFilter(f string) (tea.Model, tea.Cmd) {
 // openPR opens the selected row's pull request in the browser.
 func (m dashModel) openPR() (tea.Model, tea.Cmd) {
 	it, ok := m.current()
-	if !ok || m.open == nil || it.PR == nil || it.PR.URL == "" {
+	if !ok || m.open == nil || it.PR == nil || !safeURL(it.PR.URL) {
 		m.flash = "no pull request to open"
 		return m, nil
 	}
@@ -2406,9 +2406,9 @@ func buildChecksLine(checks []DashCheck, maxWidth int, now time.Time) string {
 		default:
 			glyph = dStyleYellow.Render("◐")
 		}
-		name := c.Name
-		if c.URL != "" {
-			name = lipgloss.NewStyle().Hyperlink(c.URL).Render(c.Name)
+		name := stripControl(c.Name)
+		if safeURL(c.URL) {
+			name = lipgloss.NewStyle().Hyperlink(c.URL).Render(name)
 		}
 		piece := glyph + " " + name
 		w := 1 + 1 + lipgloss.Width(c.Name) + 3
@@ -2557,7 +2557,7 @@ func buildPRCells(it DashItem) (pr string, review, ci []string) {
 // prLink renders text in the PR blue, linked to the PR when its URL is known.
 func prLink(pr *DashPR, text string) string {
 	style := dStyleBlue
-	if pr.URL != "" {
+	if safeURL(pr.URL) {
 		style = style.Hyperlink(pr.URL)
 	}
 	return style.Render(text)

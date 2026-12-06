@@ -413,3 +413,29 @@ func TestMarkChanges(t *testing.T) {
 		t.Errorf("flashes outlived their fade")
 	}
 }
+
+func TestSafeURL(t *testing.T) {
+	for u, want := range map[string]bool{
+		"https://github.com/o/r/pull/7":   true,
+		"http://ci.example/run/1":         true,
+		"":                                false,
+		"javascript:alert(1)":             false,
+		"file:///etc/passwd":              false,
+		"https://x.test/\x1b]8;;evil\x07": false,
+		"https://x.test/\x1b[2J":          false,
+	} {
+		if got := safeURL(u); got != want {
+			t.Errorf("safeURL(%q) = %v, want %v", u, got, want)
+		}
+	}
+	if got := stripControl("unit\x1b[31m\x07"); got != "unit[31m" {
+		t.Errorf("stripControl = %q", got)
+	}
+}
+
+func TestHighlightMatchOddCase(t *testing.T) {
+	// "İ" grows when lowercased; highlighting must not slice past the end.
+	if got := plain(highlightMatch("İİx", "x", dStylePlain)); got != "İİx" {
+		t.Errorf("highlightMatch = %q", got)
+	}
+}

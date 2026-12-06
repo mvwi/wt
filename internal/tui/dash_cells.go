@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -121,10 +122,36 @@ func formatElapsed(d time.Duration) string {
 // highlightMatch renders s in style with the first case-insensitive match of
 // filter picked out.
 func highlightMatch(s, filter string, style lipgloss.Style) string {
-	i := strings.Index(strings.ToLower(s), strings.ToLower(filter))
-	if filter == "" || i < 0 {
+	lower := strings.ToLower(s)
+	i := strings.Index(lower, strings.ToLower(filter))
+	// Lowercasing can change a string's length; then indexes don't carry over.
+	if filter == "" || i < 0 || len(lower) != len(s) {
 		return style.Render(s)
 	}
-	j := i + len(filter)
+	j := min(len(s), i+len(strings.ToLower(filter)))
 	return style.Render(s[:i]) + dStyleMatch.Render(s[i:j]) + style.Render(s[j:])
 }
+
+// safeURL reports whether u may go in a terminal hyperlink: http or https,
+// with no control characters that could end the link's escape sequence early
+// and smuggle in others. Check URLs come from whatever reports the status.
+func safeURL(u string) bool {
+	if u == "" || strings.ContainsFunc(u, isControl) {
+		return false
+	}
+	p, err := url.Parse(u)
+	return err == nil && (p.Scheme == "https" || p.Scheme == "http") && p.Host != ""
+}
+
+// stripControl drops control characters, so text from outside can't send
+// the terminal escape sequences.
+func stripControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func isControl(r rune) bool { return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) }

@@ -63,6 +63,30 @@ func PushSetUpstream(remote string) error {
 	return RunPassthrough("push", "-u", remote, "HEAD")
 }
 
+// RebaseStateIn reports whether the worktree at dir is in the middle of a
+// rebase, and which branch is being rebased ("" for a detached HEAD). Git
+// detaches HEAD for the length of a rebase, so the branch is otherwise not
+// readable from the worktree.
+func RebaseStateIn(dir string) (inProgress bool, branch string) {
+	out, err := RunIn(dir, "rev-parse", "--path-format=absolute",
+		"--git-path", "rebase-merge", "--git-path", "rebase-apply")
+	if err != nil {
+		return false, ""
+	}
+	for stateDir := range strings.SplitSeq(out, "\n") {
+		if !isDir(stateDir) {
+			continue
+		}
+		name, _ := os.ReadFile(filepath.Join(stateDir, "head-name"))
+		branch, _ = strings.CutPrefix(strings.TrimSpace(string(name)), "refs/heads/")
+		if strings.Contains(branch, " ") { // "detached HEAD"
+			branch = ""
+		}
+		return true, branch
+	}
+	return false, ""
+}
+
 // SaveStateFile writes the rebase state to a file in the git dir.
 func SaveStateFile(name, content string) error {
 	gitDir, err := GitDir()

@@ -214,6 +214,7 @@ func runPrune(cmd *cobra.Command, args []string) error {
 // with a new open PR would look stale.
 func prReasons(branches []string) (reasons map[string]string, partial bool, err error) {
 	reasons = make(map[string]string)
+	branches = prBranches(branches)
 	if !github.IsAvailable() || len(branches) == 0 {
 		return reasons, false, nil
 	}

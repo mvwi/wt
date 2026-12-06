@@ -356,6 +356,14 @@ func rebaseAll(ctx *cmdContext) error {
 		short := ctx.shortName(wt.Path)
 		fmt.Printf("  %-25s ", short)
 
+		// Starting a rebase here would fail, and the abort below would then
+		// throw away the rebase already under way.
+		if inProgress, _ := git.RebaseStateIn(wt.Path); inProgress {
+			fmt.Printf("%s\n", ui.Yellow("⚠ rebase in progress (skipped)"))
+			skipped++
+			continue
+		}
+
 		if git.HasChangesIn(wt.Path) {
 			fmt.Printf("%s\n", ui.Yellow("⚠ has uncommitted changes (skipped)"))
 			skipped++
@@ -392,7 +400,7 @@ func rebaseAll(ctx *cmdContext) error {
 		fmt.Printf("  ✓ %d already up to date\n", uptodate)
 	}
 	if skipped > 0 {
-		fmt.Printf("  %s\n", ui.Yellow(fmt.Sprintf("⚠ %d skipped (uncommitted changes)", skipped)))
+		fmt.Printf("  %s\n", ui.Yellow(fmt.Sprintf("⚠ %d skipped", skipped)))
 	}
 	if failed > 0 {
 		fmt.Printf("  %s\n", ui.Red(fmt.Sprintf("✗ %d failed", failed)))

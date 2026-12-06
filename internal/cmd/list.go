@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -48,6 +49,7 @@ type worktreeInfo struct {
 	Behind     int
 	Ahead      int
 	DirtyCount int
+	Rebasing   bool // stopped mid-rebase; Branch is the one being rebased
 }
 
 // JSON output structs
@@ -95,6 +97,7 @@ type listJSONEntry struct {
 	Dirty      int         `json:"dirty"`
 	Behind     int         `json:"behind"`
 	Ahead      int         `json:"ahead"`
+	Rebasing   bool        `json:"rebasing,omitempty"`
 	PR         *listJSONPR `json:"pr"`
 }
 
@@ -184,9 +187,13 @@ func collectWorktreeInfos(ctx *cmdContext, cwd string, worktrees []git.Worktree)
 	forEachParallel(len(worktrees), func(i int) {
 		wt := worktrees[i]
 
-		branch := wt.Branch
+		// No branch checked out. Mid-rebase that is only git's bookkeeping:
+		// the row keeps the branch being rebased, and so its PR.
+		branch, rebasing := wt.Branch, false
 		if branch == "" {
-			branch, _ = git.CurrentBranchIn(wt.Path)
+			if rebasing, branch = git.RebaseStateIn(wt.Path); branch == "" {
+				branch = detachedBranch
+			}
 		}
 
 		info := worktreeInfo{
@@ -194,6 +201,7 @@ func collectWorktreeInfos(ctx *cmdContext, cwd string, worktrees []git.Worktree)
 			ShortName: ctx.shortName(wt.Path),
 			Branch:    branch,
 			IsCurrent: wt.Path == cwd || isSubpath(cwd, wt.Path),
+			Rebasing:  rebasing,
 		}
 
 		// Dirty count for all worktrees
@@ -231,9 +239,19 @@ func collectWorktreeInfos(ctx *cmdContext, cwd string, worktrees []git.Worktree)
 	return infos, featureBranches
 }
 
+// detachedBranch stands in for the branch of a worktree with none checked out:
+// what `git rev-parse --abbrev-ref HEAD` prints there.
+const detachedBranch = "HEAD"
+
+// prBranches drops the detached-HEAD placeholder, which can't have a PR.
+func prBranches(branches []string) []string {
+	return slices.DeleteFunc(slices.Clone(branches), func(b string) bool { return b == detachedBranch })
+}
+
 // fetchPRData fetches open, merged, and closed PRs for the given branches in
 // parallel. err is the first failure, if any; the other lists may still hold data.
 func fetchPRData(branches []string) (openPRs, mergedPRs, closedPRs []github.PR, err error) {
+	branches = prBranches(branches)
 	if len(branches) == 0 {
 		return
 	}
@@ -276,6 +294,7 @@ func runListJSON(ctx *cmdContext, cwd string, worktrees []git.Worktree) error {
 			Dirty:      info.DirtyCount,
 			Behind:     info.Behind,
 			Ahead:      info.Ahead,
+			Rebasing:   info.Rebasing,
 		}
 
 		if !isBase {
@@ -335,6 +354,9 @@ func runListTOON(ctx *cmdContext, cwd string, worktrees []git.Worktree) error {
 		fmt.Printf("  dirty: %d\n", info.DirtyCount)
 		fmt.Printf("  behind: %d\n", info.Behind)
 		fmt.Printf("  ahead: %d\n", info.Ahead)
+		if info.Rebasing {
+			fmt.Printf("  rebasing: true\n")
+		}
 		if info.Behind > 0 {
 			hasBehind = true
 		}
@@ -534,6 +556,9 @@ func runListTerminal(ctx *cmdContext, cwd string, worktrees []git.Worktree) erro
 		// Sync
 		syncStr := padRight(buildSyncStr(info.Behind, info.Ahead), 8)
 		switch {
+		case info.Rebasing:
+			// Counts are mid-flight until the rebase finishes.
+			fmt.Fprint(row, ui.Yellow(padRight("rebasing", 8)))
 		case isStale:
 			fmt.Fprint(row, colorize("%s", syncStr))
 		case info.Behind > 0:

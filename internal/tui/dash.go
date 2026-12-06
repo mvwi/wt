@@ -29,6 +29,7 @@ type DashItem struct {
 	DirtyCount int
 	Unpushed   int
 	Activity   []int // commits per day, oldest first
+	Rebasing   bool  // stopped mid-rebase; Branch is the one being rebased
 
 	PR *DashPR // nil for base branches and worktrees with no PR
 }
@@ -2493,6 +2494,10 @@ func renderCloseCell(p *dashCloseState, width int) string {
 func buildSync(it DashItem) string {
 	if it.IsBase {
 		return dStyleDim.Render("—")
+	}
+	if it.Rebasing {
+		// Counts are mid-flight until the rebase finishes.
+		return dStyleYellow.Render("rebasing")
 	}
 	if it.Behind == 0 && it.Ahead == 0 {
 		return dStyleGreen.Render("✓")

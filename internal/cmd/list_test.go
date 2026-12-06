@@ -89,6 +89,26 @@ func TestCollectWorktreeInfos(t *testing.T) {
 	runIn(paths[5], "checkout", "-q", "--detach")
 	runIn(paths[5], "commit", "-q", "--allow-empty", "-m", "detached work")
 
+	// Worktree 8 stops mid-rebase: one commit of its own, then a second that
+	// conflicts with main. Git reports it detached until the rebase ends.
+	writeFile := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(main, "clash"), "main\n")
+	runIn(main, "add", "clash")
+	runIn(main, "commit", "-q", "-m", "main adds clash")
+	runIn(main, "branch", "-f", "onto", "main")
+	runIn(main, "reset", "-q", "--hard", "HEAD~1")
+	writeFile(filepath.Join(paths[8], "clash"), "feature\n")
+	runIn(paths[8], "add", "clash")
+	runIn(paths[8], "commit", "-q", "-m", "feature adds clash")
+	if _, err := git.RunIn(paths[8], "-c", "user.name=t", "-c", "user.email=t@t", "rebase", "onto"); err == nil {
+		t.Fatal("rebase should have stopped on a conflict")
+	}
+
 	localBase := true
 	ctx := &cmdContext{
 		Config:       &config.Config{BaseBranch: "main", Remote: "origin", LocalBase: &localBase},
@@ -115,6 +135,17 @@ func TestCollectWorktreeInfos(t *testing.T) {
 			wantAhead := i
 			if i == 5 {
 				wantBranch, wantAhead = "HEAD", 6
+			}
+			if info.Rebasing != (i == 8) {
+				t.Errorf("row %d: Rebasing = %v", i, info.Rebasing)
+			}
+			if i == 8 {
+				// Keeps its branch; its counts are whatever the half-done
+				// rebase has reached, so they are not checked here.
+				if info.Branch != wantBranch || branches[i] != wantBranch {
+					t.Errorf("mid-rebase row: got branch %s, want %s", info.Branch, wantBranch)
+				}
+				continue
 			}
 			if wantBehind == 0 {
 				wantAhead = 0 // no base to measure against
@@ -145,4 +176,15 @@ func TestCollectWorktreeInfos(t *testing.T) {
 		ctx.Config.LocalBase = nil
 		check(t, 0)
 	})
+}
+
+func TestPRBranchesDropsDetachedHead(t *testing.T) {
+	in := []string{"me/a", "HEAD", "me/b"}
+	got := prBranches(in)
+	if len(got) != 2 || got[0] != "me/a" || got[1] != "me/b" {
+		t.Errorf("got %v, want the two real branches", got)
+	}
+	if in[1] != "HEAD" {
+		t.Error("the caller's slice was modified")
+	}
 }

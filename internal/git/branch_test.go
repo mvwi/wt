@@ -1,6 +1,8 @@
 package git
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -122,5 +124,73 @@ func TestBranchStats(t *testing.T) {
 
 	if _, err := BranchStats("no-such-base", []string{"me/feat"}); err == nil {
 		t.Error("a base that doesn't resolve should be an error, so callers fall back")
+	}
+}
+
+// conflictedRebase leaves the repo at dir stopped on a conflict while
+// rebasing branch "feat" onto main.
+func conflictedRebase(t *testing.T, dir string) {
+	t.Helper()
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := RunIn(dir, append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "f"), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	write("a\n")
+	run("add", "f")
+	run("commit", "-q", "-m", "a")
+	run("checkout", "-q", "-b", "feat")
+	write("b\n")
+	run("commit", "-q", "-am", "b")
+	run("checkout", "-q", "main")
+	write("c\n")
+	run("commit", "-q", "-am", "c")
+	run("checkout", "-q", "feat")
+	if _, err := RunIn(dir, "-c", "user.name=t", "-c", "user.email=t@t", "rebase", "main"); err == nil {
+		t.Fatal("rebase should have stopped on a conflict")
+	}
+}
+
+func TestRebaseStateIn(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := RunIn(dir, "init", "-q", "-b", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if in, branch := RebaseStateIn(dir); in || branch != "" {
+		t.Errorf("no rebase: got %v %q", in, branch)
+	}
+
+	dir = t.TempDir()
+	conflictedRebase(t, dir)
+	// Git itself no longer knows the branch here.
+	if b, _ := CurrentBranchIn(dir); b != "HEAD" {
+		t.Fatalf("mid-rebase rev-parse gave %q; the premise of this test is gone", b)
+	}
+	if in, branch := RebaseStateIn(dir); !in || branch != "feat" {
+		t.Errorf("mid-rebase: got %v %q, want true feat", in, branch)
+	}
+
+	RebaseAbortIn(dir)
+	if in, _ := RebaseStateIn(dir); in {
+		t.Error("still in progress after abort")
+	}
+
+	// Rebasing a detached HEAD: in progress, but no branch to name.
+	if _, err := RunIn(dir, "checkout", "-q", "--detach"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunIn(dir, "-c", "user.name=t", "-c", "user.email=t@t", "rebase", "main"); err == nil {
+		t.Fatal("rebase should have stopped on a conflict")
+	}
+	if in, branch := RebaseStateIn(dir); !in || branch != "" {
+		t.Errorf("detached rebase: got %v %q, want true and no branch", in, branch)
 	}
 }

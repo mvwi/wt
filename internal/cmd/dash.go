@@ -69,6 +69,12 @@ func runDash(cmd *cobra.Command, args []string) error {
 	}
 
 	closeFn := func(path, branch string) error {
+		// A row stopped mid-rebase shows its branch, but the branch still
+		// points at the commits from before the rebase and nothing here has
+		// checked those. Remove the worktree only, as for any detached one.
+		if inProgress, _ := git.RebaseStateIn(path); inProgress {
+			branch = detachedBranch
+		}
 		// The removal is forced, so dirty/unpushed worktrees are removable
 		// from here. The dashboard already gates risky closes behind a
 		// confirmation prompt — by the time we get here, the user agreed.
@@ -178,6 +184,11 @@ func gatherDashDetail(ctx *cmdContext, item tui.DashItem) (tui.DashDetail, error
 // Returns the number of commits applied and an error describing why the
 // operation didn't proceed (dirty, conflicts, etc.).
 func dashRebase(ctx *cmdContext, path, branch string) (int, error) {
+	// Starting a rebase here would fail, and the abort that follows a failed
+	// rebase would throw away the one already under way.
+	if inProgress, _ := git.RebaseStateIn(path); inProgress {
+		return 0, fmt.Errorf("rebase already in progress")
+	}
 	if git.HasChangesIn(path) {
 		return 0, fmt.Errorf("uncommitted changes")
 	}
@@ -401,11 +412,15 @@ func gatherDashItems(ctx *cmdContext, cwd string, prs *dashPRs) ([]tui.DashItem,
 
 	staleThreshold := ctx.Config.EffectiveStaleThreshold()
 
-	// Staleness and the unsaved-commit count each ask the worktree itself.
+	// Activity, staleness and the unsaved-commit count each ask the worktree
+	// itself.
+	activity := make([][]int, len(infos))
 	ageDays := make([]int, len(infos))
 	unsaved := make([]int, len(infos))
 	forEachParallel(len(infos), func(i int) {
-		if ctx.isBaseBranch(infos[i].Branch) {
+		isBase := ctx.isBaseBranch(infos[i].Branch)
+		activity[i] = dashActivity(ctx, infos[i].Path, isBase)
+		if isBase {
 			return
 		}
 		ageDays[i] = git.WorktreeAgeDays(infos[i].Path)
@@ -426,9 +441,10 @@ func gatherDashItems(ctx *cmdContext, cwd string, prs *dashPRs) ([]tui.DashItem,
 			IsBase:     isBase,
 			Age:        info.Age,
 			Behind:     info.Behind,
-			Activity:   dashActivity(ctx, info.Path, isBase),
+			Activity:   activity[i],
 			Ahead:      info.Ahead,
 			DirtyCount: info.DirtyCount,
+			Rebasing:   info.Rebasing,
 		}
 
 		if !isBase {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -147,22 +148,49 @@ func Load(dir, repoName string) (*Config, error) {
 		mergeConfig(cfg, &repoCfg)
 	}
 
-	// These go into git command lines. One starting with "-" would be read as
-	// an option: remote = "--upload-pack=cmd" runs cmd on the next fetch.
-	fields := map[string]string{"remote": cfg.Remote, "base_branch": cfg.BaseBranch}
-	if cfg.BranchPrefix != nil {
-		fields["branch_prefix"] = *cfg.BranchPrefix
+	if err := cfg.validate(); err != nil {
+		return nil, err
 	}
-	if cfg.WorktreePrefix != nil {
-		fields["worktree_prefix"] = *cfg.WorktreePrefix
+	return cfg, nil
+}
+
+var remoteName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// validate checks the values that go into git command lines, since a repo's
+// .wt.toml sets them. Without it, remote = "--upload-pack=cmd" ran cmd on the
+// next fetch, and base_branch = "+x:main" force-updated main.
+func (c *Config) validate() error {
+	if !remoteName.MatchString(c.Remote) {
+		return fmt.Errorf("config: remote %q isn't a remote name", c.Remote)
 	}
-	for name, v := range fields {
-		if strings.HasPrefix(v, "-") {
-			return nil, fmt.Errorf("config: %s %q can't start with \"-\"", name, v)
+	refs := map[string]string{"base_branch": c.BaseBranch}
+	if c.BranchPrefix != nil {
+		refs["branch_prefix"] = *c.BranchPrefix
+	}
+	if c.WorktreePrefix != nil {
+		refs["worktree_prefix"] = *c.WorktreePrefix
+	}
+	for name, v := range refs {
+		if (name == "base_branch" && v == "") || !refPart(v) {
+			return fmt.Errorf("config: %s %q isn't a valid branch name", name, v)
 		}
 	}
+	return nil
+}
 
-	return cfg, nil
+// refPart reports whether s can be part of a branch name: git's
+// check-ref-format rules, and no leading "-" (an option) or "+" (a forced
+// refspec). "" is fine: a prefix may be empty.
+func refPart(s string) bool {
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") || strings.HasPrefix(s, "/") ||
+		strings.HasPrefix(s, "refs/") || strings.HasSuffix(s, ".lock") {
+		return false
+	}
+	if strings.ContainsAny(s, " ~^:?*[\\") || strings.Contains(s, "..") || strings.Contains(s, "@{") ||
+		strings.Contains(s, "//") {
+		return false
+	}
+	return !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
 // mergeConfig copies non-zero fields from src into dst.

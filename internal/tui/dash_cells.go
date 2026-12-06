@@ -173,19 +173,11 @@ func cleanBlock(s string) string {
 	}, s)
 }
 
-// Branch names, commit messages and PR text come from whoever wrote them;
-// the clean* functions strip their control characters as they enter the
-// dashboard, so none can draw escape sequences: links, images, colours.
-// Paths stay as they are: they're keys, and git quotes control bytes in them.
-
-func cleanItems(items []DashItem) []DashItem {
-	out := slices.Clone(items)
-	for i := range out {
-		out[i].ShortName = stripControl(out[i].ShortName)
-		out[i].Branch = stripControl(out[i].Branch)
-	}
-	return out
-}
+// Commit messages and PR text come from whoever wrote them; the clean*
+// functions strip their control characters as they enter the dashboard, so
+// none can draw escape sequences: links, images, colours. Names and branches
+// stay raw in the data, since close and rebase hand them to git, and are
+// stripped where they're drawn. Paths stay too: git quotes control bytes in them.
 
 func cleanDetail(d DashDetail) DashDetail {
 	d.PRTitle = stripControl(d.PRTitle)

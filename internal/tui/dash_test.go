@@ -455,7 +455,11 @@ func TestDashStripsControlFromOutsideText(t *testing.T) {
 	}})
 	m = next.(dashModel)
 	next, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	out := next.(dashModel).View().Content
+	m = next.(dashModel)
+	if m.items[0].Branch != "me/"+evil {
+		t.Errorf("the branch was rewritten; close and rebase would hand git the wrong name")
+	}
+	out := m.View().Content
 	if strings.Contains(out, "file:///etc/passwd\x1b") || strings.Contains(out, "\u009b") {
 		t.Errorf("control characters reached the screen:\n%q", out)
 	}

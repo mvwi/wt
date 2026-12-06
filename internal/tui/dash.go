@@ -158,7 +158,7 @@ func RunDashboard(cfg DashConfig) (DashResult, error) {
 
 func newDashModel(cfg DashConfig) dashModel {
 	return dashModel{
-		items:               cleanItems(cfg.Initial),
+		items:               cfg.Initial,
 		gather:              cfg.Gather,
 		close:               cfg.Close,
 		fetchDetail:         cfg.FetchDetail,
@@ -565,7 +565,7 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		prev, hadPrev := m.current()
 		m.markChanges(m.items, msg.items, time.Now())
-		m.items = cleanItems(msg.items)
+		m.items = msg.items
 		m.lastErr = nil
 		m.lastRefresh = time.Now()
 		// Keep the cursor on the same worktree when rows come and go.
@@ -778,7 +778,7 @@ func (m dashModel) copySelection() (tea.Model, tea.Cmd) {
 	if text == "" {
 		return m, nil
 	}
-	m.flash = "copied " + text
+	m.flash = "copied " + stripControl(text)
 	return m, tea.SetClipboard(text)
 }
 
@@ -1609,10 +1609,7 @@ func renderConfirmPrompt(m dashModel) string {
 		base := "base"
 		for _, it := range m.items {
 			if it.IsBase {
-				base = it.Branch
-				if base == "" {
-					base = it.ShortName
-				}
+				base = stripControl(cmp.Or(it.Branch, it.ShortName))
 				break
 			}
 		}
@@ -1628,7 +1625,7 @@ func renderConfirmPrompt(m dashModel) string {
 		// state, not a surprise revelation.
 		risks := strings.Join(m.confirmCloseRisks, ", ")
 		return fmt.Sprintf("%s %s %s   %s",
-			dStyleBold.Render("Close "+m.confirmCloseName+"?"),
+			dStyleBold.Render("Close "+stripControl(m.confirmCloseName)+"?"),
 			dStyleDim.Render("·"),
 			dStyleYellow.Render(risks),
 			confirmKeys,
@@ -1811,11 +1808,11 @@ func (m dashModel) renderRow(it DashItem, isCursor bool, lo dashLayout, now time
 	if it.StaleDimmed {
 		nameStyle = dStyleDim
 	}
-	name := fl("name", padAnsi(highlightMatch(truncate(it.ShortName, lo.nameWidth), m.filter, nameStyle), lo.nameWidth))
+	name := fl("name", padAnsi(highlightMatch(truncate(stripControl(it.ShortName), lo.nameWidth), m.filter, nameStyle), lo.nameWidth))
 
 	branch := ""
 	if it.Branch != it.ShortName {
-		branch = it.Branch
+		branch = stripControl(it.Branch)
 	}
 	branchRendered := padAnsi(highlightMatch(truncate(branch, lo.branchWidth), m.filter, dStyleBranch), lo.branchWidth)
 	if lo.activity {
@@ -1905,9 +1902,9 @@ func (m dashModel) renderDetail(width, bodyMax int) string {
 		}
 		titleRendered = dStyleBold.Render(truncate(cache.data.PRTitle, titleMax))
 	} else {
-		name := dStyleName.Render(it.ShortName)
+		name := dStyleName.Render(stripControl(it.ShortName))
 		if it.Branch != "" && it.Branch != it.ShortName {
-			name += "  " + dStyleDim.Render("· "+it.Branch)
+			name += "  " + dStyleDim.Render("· "+stripControl(it.Branch))
 		}
 		titleRendered = name
 	}

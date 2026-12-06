@@ -321,6 +321,11 @@ func TestLoadRejectsOptionLikeValues(t *testing.T) {
 		`base_branch = "-x"`,
 		`branch_prefix = "--force"`,
 		`worktree_prefix = "-c"`,
+		`base_branch = "+x:main"`,
+		`base_branch = "refs/heads/main"`,
+		`remote = "https://evil.example/repo"`,
+		`remote = "origin:x"`,
+		`branch_prefix = "a..b"`,
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, ".wt.toml"), []byte(line+"\n"), 0o644); err != nil {
@@ -329,5 +334,17 @@ func TestLoadRejectsOptionLikeValues(t *testing.T) {
 		if _, err := Load(dir, "repo"); err == nil {
 			t.Errorf("Load accepted %s", line)
 		}
+	}
+}
+
+func TestLoadAcceptsUsualValues(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	toml := "remote = \"upstream\"\nbase_branch = \"release/2.x\"\nbranch_prefix = \"\"\n"
+	if err := os.WriteFile(filepath.Join(dir, ".wt.toml"), []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir, "repo"); err != nil {
+		t.Errorf("Load = %v", err)
 	}
 }

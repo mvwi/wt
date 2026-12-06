@@ -93,7 +93,7 @@ func buildGraph(items []DashItem, width int, base *DashItem) []graphRow {
 	}
 	top := graphRow{label: "main", color: mainColor, cells: main}
 	if base != nil {
-		top.path, top.label = base.Path, base.ShortName
+		top.path, top.label = base.Path, stripControl(base.ShortName)
 	}
 	rows := []graphRow{top}
 
@@ -134,7 +134,7 @@ func buildGraph(items []DashItem, width int, base *DashItem) []graphRow {
 				(*cs)[x0].glyph = "├"
 			}
 		}
-		rows = append(rows, graphRow{path: it.Path, label: it.ShortName, color: color, cells: cells})
+		rows = append(rows, graphRow{path: it.Path, label: stripControl(it.ShortName), color: color, cells: cells})
 	}
 	return rows
 }

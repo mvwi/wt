@@ -225,3 +225,36 @@ func DiffFilesIn(dir, base string) ([]DiffFile, error) {
 	}
 	return changes, nil
 }
+
+// CommitActivityIn counts the commits in revRange (e.g. "main..HEAD") made on
+// each of the last days days, oldest first: the dashboard's activity sparkline.
+func CommitActivityIn(dir, revRange string, days int) ([]int, error) {
+	out, err := RunIn(dir, "log", fmt.Sprintf("--since=%d.days.ago", days), "--format=%ct", revRange)
+	if err != nil {
+		return nil, err
+	}
+	var stamps []time.Time
+	for line := range strings.SplitSeq(out, "\n") {
+		if ts, err := strconv.ParseInt(line, 10, 64); err == nil {
+			stamps = append(stamps, time.Unix(ts, 0))
+		}
+	}
+	return bucketByDay(stamps, time.Now(), days), nil
+}
+
+// bucketByDay counts stamps per local calendar day over the days ending at
+// now, oldest first. Stamps outside the window are dropped.
+func bucketByDay(stamps []time.Time, now time.Time, days int) []int {
+	counts := make([]int, days)
+	y, m, d := now.Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
+	for _, t := range stamps {
+		ty, tm, td := t.In(now.Location()).Date()
+		day := time.Date(ty, tm, td, 0, 0, 0, 0, now.Location())
+		ago := int(today.Sub(day).Hours()/24 + 0.5) // +0.5: DST days are 23 or 25 hours
+		if ago >= 0 && ago < days {
+			counts[days-1-ago]++
+		}
+	}
+	return counts
+}

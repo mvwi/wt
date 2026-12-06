@@ -83,6 +83,7 @@ func runDash(cmd *cobra.Command, args []string) error {
 		FetchDetail:       fetchDetail,
 		FetchCommitDetail: gatherCommitDetail,
 		Rebase:            rebase,
+		Open:              openInBrowser,
 	})
 	if err != nil {
 		return err
@@ -149,7 +150,9 @@ func gatherDashDetail(ctx *cmdContext, item tui.DashItem) (tui.DashDetail, error
 					if c.Name == "" {
 						continue
 					}
-					d.Checks = append(d.Checks, tui.DashCheck{Name: c.Name, State: c.Result()})
+					d.Checks = append(d.Checks, tui.DashCheck{
+						Name: c.Name, State: c.Result(), URL: c.DetailsURL, StartedAt: c.StartedAt,
+					})
 				}
 			}
 		}
@@ -298,6 +301,7 @@ func gatherDashItems(ctx *cmdContext, cwd string) ([]tui.DashItem, error) {
 			IsBase:     isBase,
 			Age:        info.Age,
 			Behind:     info.Behind,
+			Activity:   dashActivity(ctx, info.Path, isBase),
 			Ahead:      info.Ahead,
 			DirtyCount: info.DirtyCount,
 		}
@@ -320,14 +324,15 @@ func gatherDashItems(ctx *cmdContext, cwd string) ([]tui.DashItem, error) {
 				cs := openPR.GetCISummary()
 				item.PR = &tui.DashPR{
 					Number: openPR.Number,
+					URL:    openPR.URL,
 					State:  "open",
 					Review: tui.DashReview{Approved: rs.Approved, Changes: rs.Changes, Pending: rs.Pending},
 					CI:     tui.DashCI{Pass: cs.Pass, Fail: cs.Fail, Pending: cs.Pending, Total: cs.Total},
 				}
 			case mergedPR != nil:
-				item.PR = &tui.DashPR{Number: mergedPR.Number, State: "merged"}
+				item.PR = &tui.DashPR{Number: mergedPR.Number, URL: mergedPR.URL, State: "merged"}
 			case closedPR != nil:
-				item.PR = &tui.DashPR{Number: closedPR.Number, State: "closed"}
+				item.PR = &tui.DashPR{Number: closedPR.Number, URL: closedPR.URL, State: "closed"}
 			}
 		}
 
@@ -335,4 +340,15 @@ func gatherDashItems(ctx *cmdContext, cwd string) ([]tui.DashItem, error) {
 	}
 
 	return items, nil
+}
+
+// dashActivity counts a worktree's commits per day over two weeks: the
+// branch's own commits, or every commit for the base branch. Best-effort.
+func dashActivity(ctx *cmdContext, path string, isBase bool) []int {
+	revRange := ctx.baseRef() + "..HEAD"
+	if isBase {
+		revRange = "HEAD"
+	}
+	counts, _ := git.CommitActivityIn(path, revRange, 14)
+	return counts
 }

@@ -3,16 +3,17 @@ package tui
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
-var ansiRe = regexp.MustCompile(`\x1b\[[0-9;:]*m`)
-
-func plain(s string) string { return ansiRe.ReplaceAllString(s, "") }
+func plain(s string) string { return ansi.Strip(s) }
 
 // commitDash returns a dashboard with one worktree and one commit, focused on
 // the commits pane, sized to width×height.
@@ -166,7 +167,7 @@ func TestBuildChecksLineFailingFirst(t *testing.T) {
 		{Name: "e2e", State: "pending"},
 		{Name: "unit", State: "fail"},
 	}
-	got := plain(buildChecksLine(checks, 20))
+	got := plain(buildChecksLine(checks, 20, time.Now()))
 	if !strings.HasPrefix(got, "✗ unit · ◐ e2e") {
 		t.Errorf("buildChecksLine = %q, want failing then pending first", got)
 	}
@@ -209,11 +210,206 @@ func TestHelpOverlayToggles(t *testing.T) {
 	m := dashModel{items: []DashItem{{Path: "/a", Branch: "feat"}}}
 	next, _ := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	dm := next.(dashModel)
-	if !dm.showHelp || !strings.Contains(plain(dm.render()), "GLYPHS") {
+	if !dm.showHelp || !strings.Contains(plain(dm.View().Content), "GLYPHS") {
 		t.Fatalf("? did not open help")
 	}
 	next, _ = dm.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if next.(dashModel).showHelp {
 		t.Errorf("any key should close help")
+	}
+}
+
+// prDash is a dashboard of a base row and two branches, one with an open PR,
+// sized to width×height.
+func prDash(t *testing.T, width, height int) dashModel {
+	t.Helper()
+	m := newDashModel(DashConfig{Initial: []DashItem{
+		{Path: "/r/main", ShortName: "wt", Branch: "main", IsBase: true},
+		{Path: "/r/auth", ShortName: "auth-fix", Branch: "me/auth-fix", Age: "2h", Behind: 1, Ahead: 2, PR: &DashPR{
+			Number: 7, URL: "https://example.test/pull/7", State: "open",
+			Review: DashReview{Pending: 1}, CI: DashCI{Pass: 2, Pending: 2, Total: 4},
+		}},
+		{Path: "/r/search", ShortName: "search", Branch: "me/search", Age: "3d", Behind: 3, Ahead: 1},
+	}})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	return next.(dashModel)
+}
+
+func dashPress(t *testing.T, m dashModel, keys ...string) dashModel {
+	t.Helper()
+	for _, k := range keys {
+		var msg tea.KeyPressMsg
+		switch k {
+		case "esc":
+			msg = tea.KeyPressMsg{Code: tea.KeyEscape}
+		case "enter":
+			msg = tea.KeyPressMsg{Code: tea.KeyEnter}
+		case "backspace":
+			msg = tea.KeyPressMsg{Code: tea.KeyBackspace}
+		default:
+			r := []rune(k)[0]
+			msg = tea.KeyPressMsg{Code: r, Text: k}
+		}
+		next, _ := m.Update(msg)
+		m = next.(dashModel)
+	}
+	return m
+}
+
+func lineIndex(lines []string, re string) int {
+	rx := regexp.MustCompile(re)
+	return slices.IndexFunc(lines, rx.MatchString)
+}
+
+func TestDashGraphOverTable(t *testing.T) {
+	m := prDash(t, 130, 30)
+	lines := viewLines(m)
+	head := lineIndex(lines, `head\s*$`)
+	if head < 0 || !strings.Contains(lines[head], "●") {
+		t.Fatalf("no main row in the graph:\n%s", strings.Join(lines, "\n"))
+	}
+	if lineIndex(lines[head:], `Name\s+Branch\s+Activity`) < 0 {
+		t.Errorf("the table doesn't follow the graph")
+	}
+	// A click on a branch's graph row selects it; a second click switches.
+	y := lineIndex(lines, `^\s+search\s+[│├╰]`)
+	next, _ := m.Update(tea.MouseClickMsg{X: 4, Y: y, Button: tea.MouseLeft})
+	m = next.(dashModel)
+	if it, _ := m.current(); it.ShortName != "search" {
+		t.Fatalf("click on the graph selected %q, want search", it.ShortName)
+	}
+	next, cmd := m.Update(tea.MouseClickMsg{X: 4, Y: y, Button: tea.MouseLeft})
+	if next.(dashModel).switchTo != "/r/search" || cmd == nil {
+		t.Errorf("double-click didn't switch")
+	}
+	// d hides the graph.
+	m = dashPress(t, m, "d")
+	if lineIndex(viewLines(m), `head\s*$`) >= 0 {
+		t.Errorf("d left the graph up")
+	}
+}
+
+func TestDashWheelMovesCursor(t *testing.T) {
+	m := prDash(t, 130, 30)
+	next, _ := m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	if next.(dashModel).cursor != 1 {
+		t.Errorf("wheel down: cursor %d, want 1", next.(dashModel).cursor)
+	}
+}
+
+func TestDashFilter(t *testing.T) {
+	m := dashPress(t, prDash(t, 130, 30), "/", "s", "e", "a")
+	if !m.filtering || len(m.rows()) != 1 || m.rows()[0].ShortName != "search" {
+		t.Fatalf("filter %q shows %d rows", m.filter, len(m.rows()))
+	}
+	m = dashPress(t, m, "enter")
+	if m.filtering || !strings.Contains(strings.Join(viewLines(m), "\n"), "/sea  1 of 3") {
+		t.Errorf("enter should keep the filter and say so in the title")
+	}
+	m = dashPress(t, m, "esc")
+	if m.filter != "" || len(m.rows()) != 3 {
+		t.Errorf("esc should clear the filter")
+	}
+	if it, _ := m.current(); it.ShortName != "search" {
+		t.Errorf("clearing the filter moved the cursor to %q", it.ShortName)
+	}
+}
+
+func TestDashCopyAndOpen(t *testing.T) {
+	m := dashPress(t, prDash(t, 130, 30), "j")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if next.(dashModel).flash != "copied me/auth-fix" || cmd == nil {
+		t.Errorf("y: flash %q", next.(dashModel).flash)
+	}
+	var opened string
+	m.open = func(url string) error { opened = url; return nil }
+	_, cmd = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	if cmd == nil {
+		t.Fatal("o returned no command")
+	}
+	cmd()
+	if opened != "https://example.test/pull/7" {
+		t.Errorf("o opened %q", opened)
+	}
+}
+
+func TestReviewForms(t *testing.T) {
+	got := buildReviewForms(DashReview{Approved: 7, Changes: 2, Pending: 4})
+	for i := range got {
+		got[i] = plain(got[i])
+	}
+	want := []string{"✓✓✓✓✓✓✓✗✗◐◐◐◐", "✗2 ✓7 ◐4", "✗2✓7◐4"}
+	if !slices.Equal(got, want) {
+		t.Errorf("review forms = %q, want %q", got, want)
+	}
+}
+
+// A cell that overflows its column takes a shorter form or is cut; it never
+// pushes the columns after it.
+func TestDashCellsKeepColumnsAligned(t *testing.T) {
+	m := newDashModel(DashConfig{Initial: []DashItem{
+		{Path: "/r/a", ShortName: "a", PR: &DashPR{Number: 1, State: "open", CI: DashCI{Pass: 4, Total: 4}}},
+		{Path: "/r/b", ShortName: "b", Behind: 1234, Ahead: 5678, DirtyCount: 123456, Unpushed: 19, PR: &DashPR{
+			Number: 123456, State: "open", Review: DashReview{Approved: 12, Changes: 3, Pending: 15}, CI: DashCI{Pass: 120, Total: 120},
+		}},
+	}})
+	m.showGraph = false
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
+	lines := viewLines(next.(dashModel))
+	ok := lines[lineIndex(lines, `^\s+(▸ )?\s*a\s`)]
+	row := lines[lineIndex(lines, `^\s+(▸ )?\s*b\s`)]
+	col := func(l, cell string) int {
+		before, _, found := strings.Cut(l, cell)
+		if !found {
+			t.Fatalf("no %q in %q", cell, l)
+		}
+		return lipgloss.Width(before)
+	}
+	if col(row, "✓ 120") != col(ok, "✓ 4") {
+		t.Errorf("CI cells start at columns %d and %d:\n%s\n%s", col(row, "✓ 120"), col(ok, "✓ 4"), ok, row)
+	}
+	if strings.Contains(row, "⬆") || !strings.Contains(row, "✗3✓12◐15") {
+		t.Errorf("want the short review form and no unpushed marker:\n%s", row)
+	}
+}
+
+func TestDashLongListScrolls(t *testing.T) {
+	var items []DashItem
+	for i := range 20 {
+		items = append(items, DashItem{Path: fmt.Sprint("/r/", i), ShortName: fmt.Sprint("wt-", i), Branch: fmt.Sprint("me/wt-", i), Age: "1d"})
+	}
+	m := newDashModel(DashConfig{Initial: items})
+	m.showGraph = false
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m = next.(dashModel)
+	if !strings.Contains(strings.Join(viewLines(m), "\n"), "↓") {
+		t.Fatal("no ↓ more line")
+	}
+	for range 15 {
+		m = dashPress(t, m, "j")
+	}
+	lines := viewLines(m)
+	s := strings.Join(lines, "\n")
+	if !strings.Contains(s, "wt-15") || !strings.Contains(s, "↑") || len(lines) > 24 || !strings.Contains(s, "q quit") {
+		t.Errorf("cursor row, ↑ line or footer missing, or too tall (%d lines):\n%s", len(lines), s)
+	}
+}
+
+func TestMarkChanges(t *testing.T) {
+	m := newDashModel(DashConfig{})
+	before := []DashItem{{Path: "/a", Age: "5m", Behind: 1, PR: &DashPR{State: "open", CI: DashCI{Pass: 1, Pending: 1, Total: 2}}}}
+	after := []DashItem{{Path: "/a", Age: "6m", Behind: 2, PR: &DashPR{State: "open", CI: DashCI{Pass: 2, Total: 2}}}, {Path: "/b"}}
+	m.markChanges(before, after, time.Now())
+	var got []string
+	for k := range m.flashes {
+		got = append(got, k)
+	}
+	slices.Sort(got)
+	// An older age and falling behind aren't news; going green and a new row are.
+	if want := []string{"/a|ci", "/b|name"}; !slices.Equal(got, want) {
+		t.Errorf("flashes = %v, want %v", got, want)
+	}
+	if m.pruneFlashes(time.Now().Add(2 * time.Second)) {
+		t.Errorf("flashes outlived their fade")
 	}
 }

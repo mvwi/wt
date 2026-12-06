@@ -40,6 +40,7 @@ func runGH(args ...string) (string, error) {
 // PR represents a GitHub pull request.
 type PR struct {
 	Number         int             `json:"number"`
+	URL            string          `json:"url"`
 	HeadRefName    string          `json:"headRefName"`
 	State          string          `json:"state"`
 	ReviewRequests []ReviewRequest `json:"reviewRequests"`
@@ -65,6 +66,8 @@ type StatusCheckRun struct {
 	Name       string `json:"name"`
 	State      string `json:"state"`      // SUCCESS, FAILURE, PENDING, etc.
 	Conclusion string `json:"conclusion"` // SUCCESS, FAILURE, SKIPPED, TIMED_OUT, CANCELLED, ""
+	DetailsURL string `json:"detailsUrl"`
+	StartedAt  string `json:"startedAt"`
 }
 
 // Checks is a PR's statusCheckRollup. gh mixes check runs (which have a name)
@@ -77,7 +80,8 @@ type Checks []StatusCheckRun
 func (cs *Checks) UnmarshalJSON(data []byte) error {
 	var raw []struct {
 		StatusCheckRun
-		Context string `json:"context"`
+		Context   string `json:"context"`
+		TargetURL string `json:"targetUrl"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -89,6 +93,9 @@ func (cs *Checks) UnmarshalJSON(data []byte) error {
 		c := r.StatusCheckRun
 		if c.Name == "" {
 			c.Name = r.Context
+		}
+		if c.DetailsURL == "" {
+			c.DetailsURL = r.TargetURL // commit statuses link here
 		}
 		if c.Name == "" {
 			continue
@@ -210,9 +217,9 @@ func ListPRs(state string, heads ...string) ([]PR, error) {
 		return nil, nil
 	}
 
-	fields := "number,headRefName"
+	fields := "number,url,headRefName"
 	if state == "open" {
-		fields = "number,headRefName,reviewRequests,latestReviews,statusCheckRollup"
+		fields = "number,url,headRefName,reviewRequests,latestReviews,statusCheckRollup"
 	}
 	args := []string{"pr", "list", "--state", state, "--json", fields}
 

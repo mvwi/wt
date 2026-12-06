@@ -1,0 +1,130 @@
+package tui
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// fitCell makes a table cell exactly width columns wide: the first of forms
+// (longest first) that fits, or the last one cut to fit. A cell never pushes
+// the columns after it out of line.
+func fitCell(width int, forms ...string) string {
+	for _, f := range forms {
+		if lipgloss.Width(f) <= width {
+			return padAnsi(f, width)
+		}
+	}
+	if len(forms) == 0 {
+		return strings.Repeat(" ", width)
+	}
+	return padAnsi(ansi.Truncate(forms[len(forms)-1], width, "…"), width)
+}
+
+// buildReviewForms gives the review cell longest first: a glyph per reviewer
+// (✓✓✗◐), then counts (✗1 ✓2 ◐1), then counts run together (✗1✓2◐1).
+// Changes requested lead the counted forms: if the cell is cut, that's what
+// must still show.
+func buildReviewForms(r DashReview) []string {
+	type kind struct {
+		n     int
+		glyph string
+		style lipgloss.Style
+	}
+	all := []kind{{r.Approved, "✓", dStyleGreen}, {r.Changes, "✗", dStyleRed}, {r.Pending, "◐", dStyleBlue}}
+	var present, counted []kind
+	for _, k := range all {
+		if k.n > 0 {
+			present = append(present, k)
+		}
+	}
+	if len(present) == 0 {
+		return []string{dStyleDim.Render("○")}
+	}
+	if r.Changes > 0 {
+		counted = append(counted, all[1])
+	}
+	for _, k := range present {
+		if k.glyph != "✗" {
+			counted = append(counted, k)
+		}
+	}
+	var glyphs, spaced, tight []string
+	for _, k := range present {
+		glyphs = append(glyphs, k.style.Render(strings.Repeat(k.glyph, k.n)))
+	}
+	for _, k := range counted {
+		s := k.glyph
+		if k.n > 1 {
+			s += strconv.Itoa(k.n)
+		}
+		spaced = append(spaced, k.style.Render(s))
+		tight = append(tight, k.style.Render(s))
+	}
+	return []string{strings.Join(glyphs, ""), strings.Join(spaced, " "), strings.Join(tight, "")}
+}
+
+var sparkLevels = []rune("▁▂▃▄▅▆▇█")
+
+// sparkline draws commits per day as one bar each over a faint baseline,
+// scaled to the busiest day; width columns, the newest day at the right.
+func sparkline(values []int, width int, style lipgloss.Style) string {
+	if len(values) > width {
+		values = values[len(values)-width:]
+	}
+	top := 0
+	for _, v := range values {
+		top = max(top, v)
+	}
+	var b strings.Builder
+	b.WriteString(dStyleFaint.Render(strings.Repeat("▁", width-len(values))))
+	for _, v := range values {
+		if v == 0 || top == 0 {
+			b.WriteString(dStyleFaint.Render("▁"))
+			continue
+		}
+		lvl := int(math.Round(float64(v) / float64(top) * float64(len(sparkLevels)-1)))
+		b.WriteString(style.Render(string(sparkLevels[max(1, lvl)])))
+	}
+	return b.String()
+}
+
+var meterEighths = []string{"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"}
+
+// meterBar is a width-column bar filled to frac (0 to 1), in eighths of a cell.
+func meterBar(frac float64, width int, style lipgloss.Style) string {
+	frac = max(0, min(1, frac))
+	eighths := int(math.Round(frac * float64(width*8)))
+	full, part := eighths/8, eighths%8
+	bar := strings.Repeat("█", full) + meterEighths[part]
+	used := full
+	if part > 0 {
+		used++
+	}
+	return style.Render(bar) + dStyleFaint.Render(strings.Repeat("░", width-used))
+}
+
+// formatElapsed is how long a check has run: "42s", "3m05s".
+func formatElapsed(d time.Duration) string {
+	s := max(0, int(d.Seconds()))
+	if s < 60 {
+		return fmt.Sprintf("%ds", s)
+	}
+	return fmt.Sprintf("%dm%02ds", s/60, s%60)
+}
+
+// highlightMatch renders s in style with the first case-insensitive match of
+// filter picked out.
+func highlightMatch(s, filter string, style lipgloss.Style) string {
+	i := strings.Index(strings.ToLower(s), strings.ToLower(filter))
+	if filter == "" || i < 0 {
+		return style.Render(s)
+	}
+	j := i + len(filter)
+	return style.Render(s[:i]) + dStyleMatch.Render(s[i:j]) + style.Render(s[j:])
+}

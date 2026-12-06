@@ -48,7 +48,10 @@ internal/
   github/                    Wraps `gh` CLI — degrades gracefully if not installed
     github.go                PR listing, review/CI summaries, PR create and merge
   tui/                       Bubble Tea screens; take plain data, return the user's choice
-    dash.go                  `wt dash` dashboard model
+    dash.go                  `wt dash` dashboard model: graph over the table, filter, mouse, detail panels
+    dash_cells.go            Table cells that fit their column (shorter forms, then cut), sparkline, meter
+    dash_flash.go            Change flashes: cells a refresh changed light up, then fade
+    graph.go                 Git graph layout: main left to right, a row per branch from its merge-base
     prune.go                 `wt prune` stale-worktree picker
   ui/                        Terminal output helpers
     ui.go                    Colors, prompts, glyphs, cd hints, Truncate

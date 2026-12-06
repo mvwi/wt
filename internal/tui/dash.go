@@ -3,6 +3,7 @@ package tui
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,12 +28,14 @@ type DashItem struct {
 	Ahead      int
 	DirtyCount int
 	Unpushed   int
+	Activity   []int // commits per day, oldest first
 
 	PR *DashPR // nil for base branches and worktrees with no PR
 }
 
 type DashPR struct {
 	Number int
+	URL    string
 	State  string // "open", "merged", "closed"
 	Review DashReview
 	CI     DashCI
@@ -78,8 +81,10 @@ type DashFileChange struct {
 }
 
 type DashCheck struct {
-	Name  string
-	State string // "pass", "fail", "pending"
+	Name      string
+	State     string // "pass", "fail", "pending"
+	URL       string
+	StartedAt string // RFC 3339, "" when unknown
 }
 
 // DashCommitDetail is the full info shown for one commit in the third panel
@@ -132,6 +137,8 @@ type DashConfig struct {
 	// auto-stashing (the dashboard isn't the right place for surprise stash
 	// operations). Pass nil to disable the `r` / `R` actions.
 	Rebase func(path, branch string) (commits int, err error)
+	// Open shows a URL in the browser (`o` on a row with a PR). Pass nil to disable.
+	Open func(url string) error
 }
 
 // RunDashboard launches the interactive worktree dashboard. The dashboard owns
@@ -157,6 +164,10 @@ func newDashModel(cfg DashConfig) dashModel {
 		fetchDetail:         cfg.FetchDetail,
 		fetchCommitDetail:   cfg.FetchCommitDetail,
 		rebase:              cfg.Rebase,
+		open:                cfg.Open,
+		showGraph:           true,
+		flashes:             map[string]dashFlash{},
+		view:                &dashView{},
 		closes:              map[string]*dashCloseState{},
 		rebases:             map[string]*dashRebaseState{},
 		details:             map[string]*dashDetailCache{},
@@ -165,6 +176,37 @@ func newDashModel(cfg DashConfig) dashModel {
 		commitDetailLoading: map[string]bool{},
 		lastRefresh:         time.Now(),
 	}
+}
+
+// rows are the worktrees the table shows: all of them, or those the filter
+// matches. The cursor indexes this list.
+func (m dashModel) rows() []DashItem {
+	if m.filter == "" {
+		return m.items
+	}
+	var out []DashItem
+	for _, it := range m.items {
+		if matchFilter(it, m.filter) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// matchFilter reports whether a worktree's name or branch holds the filter
+// text, ignoring case.
+func matchFilter(it DashItem, filter string) bool {
+	f := strings.ToLower(filter)
+	return strings.Contains(strings.ToLower(it.ShortName), f) || strings.Contains(strings.ToLower(it.Branch), f)
+}
+
+// current is the worktree under the cursor; false when no row is shown.
+func (m dashModel) current() (DashItem, bool) {
+	rows := m.rows()
+	if m.cursor < 0 || m.cursor >= len(rows) {
+		return DashItem{}, false
+	}
+	return rows[m.cursor], true
 }
 
 // focusPane indicates which list owns navigation keys (j/k/enter).
@@ -207,6 +249,35 @@ type dashModel struct {
 	switchTo           string
 	showHelp           bool   // help overlay replaces the screen until the next key
 	flash              string // one-shot footer note, cleared by the next key
+	open               func(url string) error
+	filter             string               // rows shown are those whose name or branch holds this
+	filtering          bool                 // typing into the filter
+	showGraph          bool                 // the git graph above the table; d toggles
+	flashes            map[string]dashFlash // cells changed by the last refresh, keyed path|cell
+	lastClick          dashClick
+	view               *dashView
+}
+
+// dashView is what the last render worked out and the next needs: scroll
+// offsets, and which screen line shows which row for the mouse. It's a pointer
+// so View, which can't change the model, can keep it current.
+type dashView struct {
+	listTop  int            // first table row shown when the list scrolls
+	graphTop int            // first graph row shown when the graph scrolls
+	hits     map[int]string // screen line → worktree path
+}
+
+// dashClick remembers the last click, to spot a double-click.
+type dashClick struct {
+	path string
+	at   time.Time
+}
+
+const doubleClick = 400 * time.Millisecond
+
+type openedMsg struct {
+	url string
+	err error
 }
 
 // confirmKind tracks which confirmation prompt (if any) is intercepting keys.
@@ -350,10 +421,10 @@ func (m dashModel) dispatchDetail(force bool) tea.Cmd {
 	if m.fetchDetail == nil {
 		return nil
 	}
-	if m.cursor < 0 || m.cursor >= len(m.items) {
+	it, ok := m.current()
+	if !ok {
 		return nil
 	}
-	it := m.items[m.cursor]
 	if m.detailLoading[it.Path] {
 		return nil
 	}
@@ -373,12 +444,45 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, nil
 
+	case tea.MouseClickMsg:
+		return m.handleClick(msg.Mouse())
+
+	case tea.MouseWheelMsg:
+		if m.confirm != confirmNone || m.showHelp {
+			return m, nil
+		}
+		key := "down"
+		if msg.Mouse().Button == tea.MouseWheelUp {
+			key = "up"
+		}
+		if m.focus == focusCommits {
+			return m.handleCommitsKey(key)
+		}
+		return m.handleWorktreesKey(key)
+
+	case flashTickMsg:
+		if m.pruneFlashes(time.Time(msg)) {
+			return m, flashTickCmd()
+		}
+		return m, nil
+
+	case openedMsg:
+		if msg.err != nil {
+			m.flash = "can't open " + msg.url + ": " + msg.err.Error()
+		} else {
+			m.flash = "opened " + msg.url
+		}
+		return m, nil
+
 	case tea.KeyPressMsg:
 		// Confirmation prompts intercept all keys.
 		if m.confirm != confirmNone {
 			return m.handleConfirmKey(msg.String())
 		}
 		m.flash = ""
+		if m.filtering {
+			return m.handleFilterKey(msg)
+		}
 		// Any key closes the help overlay.
 		if m.showHelp {
 			m.showHelp = false
@@ -396,6 +500,11 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "tab":
 			return m.toggleFocus()
+		case "y":
+			return m.copySelection()
+		case "d":
+			m.showGraph = !m.showGraph
+			return m, nil
 		case "esc":
 			// Zoom out one level. Levels (deepest first):
 			//   1. commits focused          → worktrees focused (cursor preserved)
@@ -407,8 +516,11 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.commitCursor = 0
 				return m, nil
 			}
-			if m.cursor >= 0 && m.cursor < len(m.items) && !m.items[m.cursor].IsBase {
-				for i, it := range m.items {
+			if m.filter != "" {
+				return m.setFilter("")
+			}
+			if it, ok := m.current(); ok && !it.IsBase {
+				for i, it := range m.rows() {
 					if it.IsBase {
 						m.cursor = i
 						return m, m.dispatchDetail(false)
@@ -419,8 +531,8 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "s":
 			// Switch to the highlighted worktree from anywhere — the worktree
 			// cursor (m.cursor) is preserved regardless of focus mode.
-			if m.cursor >= 0 && m.cursor < len(m.items) {
-				m.switchTo = m.items[m.cursor].Path
+			if it, ok := m.current(); ok {
+				m.switchTo = it.Path
 				return m, tea.Quit
 			}
 			return m, nil
@@ -451,21 +563,31 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastErr = msg.err
 			return m, nil
 		}
+		prev, hadPrev := m.current()
+		m.markChanges(m.items, msg.items, time.Now())
 		m.items = msg.items
 		m.lastErr = nil
 		m.lastRefresh = time.Now()
-		if m.cursor >= len(m.items) {
-			m.cursor = max(0, len(m.items)-1)
+		// Keep the cursor on the same worktree when rows come and go.
+		rows := m.rows()
+		if i := slices.IndexFunc(rows, func(it DashItem) bool { return it.Path == prev.Path }); hadPrev && i >= 0 {
+			m.cursor = i
+		}
+		if m.cursor >= len(rows) {
+			m.cursor = max(0, len(rows)-1)
 		}
 		// Refresh the focused row's detail too, so live state (CI/reviews/new
 		// commits) stays in sync at the same cadence as the main table.
+		if len(m.flashes) > 0 {
+			return m, tea.Batch(m.dispatchDetail(true), flashTickCmd())
+		}
 		return m, m.dispatchDetail(true)
 
 	case detailLoadedMsg:
 		delete(m.detailLoading, msg.path)
 		m.details[msg.path] = &dashDetailCache{data: msg.data, err: msg.err}
 		// Clamp commit cursor if the refreshed commit list shrunk under our feet.
-		if m.cursor >= 0 && m.cursor < len(m.items) && msg.path == m.items[m.cursor].Path {
+		if it, ok := m.current(); ok && msg.path == it.Path {
 			if n := len(msg.data.Commits); m.commitCursor >= n {
 				m.commitCursor = max(0, n-1)
 			}
@@ -543,7 +665,7 @@ func (m dashModel) handleWorktreesKey(key string) (tea.Model, tea.Cmd) {
 			return m, m.dispatchDetail(false)
 		}
 	case "down", "j":
-		if m.cursor < len(m.items)-1 {
+		if m.cursor < len(m.rows())-1 {
 			m.cursor++
 			return m, m.dispatchDetail(false)
 		}
@@ -551,12 +673,17 @@ func (m dashModel) handleWorktreesKey(key string) (tea.Model, tea.Cmd) {
 		m.cursor = 0
 		return m, m.dispatchDetail(false)
 	case "G", "end":
-		m.cursor = max(0, len(m.items)-1)
+		m.cursor = max(0, len(m.rows())-1)
 		return m, m.dispatchDetail(false)
 	case "c":
 		return m.startClose()
 	case "r":
 		return m.startRebase()
+	case "/":
+		m.filtering = true
+		return m, nil
+	case "o":
+		return m.openPR()
 	case "enter":
 		// Zoom in: focus the commits pane (no-op if there are no commits yet).
 		return m.toggleFocus()
@@ -590,6 +717,102 @@ func (m dashModel) handleCommitsKey(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// handleFilterKey takes keys while the filter is being typed: text narrows
+// the rows, enter keeps the filter, esc clears it, arrows still move.
+func (m dashModel) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "enter":
+		m.filtering = false
+		return m, nil
+	case "esc", "ctrl+c":
+		m.filtering = false
+		return m.setFilter("")
+	case "backspace":
+		if r := []rune(m.filter); len(r) > 0 {
+			return m.setFilter(string(r[:len(r)-1]))
+		}
+		return m, nil
+	case "up", "down":
+		return m.handleWorktreesKey(msg.String())
+	}
+	if msg.Text != "" && msg.Mod&(tea.ModCtrl|tea.ModAlt) == 0 {
+		return m.setFilter(m.filter + msg.Text)
+	}
+	return m, nil
+}
+
+// setFilter changes the filter, keeping the cursor on the same worktree when
+// it's still shown.
+func (m dashModel) setFilter(f string) (tea.Model, tea.Cmd) {
+	prev, ok := m.current()
+	m.filter = f
+	m.cursor = 0
+	if ok {
+		if i := slices.IndexFunc(m.rows(), func(it DashItem) bool { return it.Path == prev.Path }); i >= 0 {
+			m.cursor = i
+		}
+	}
+	return m, m.dispatchDetail(false)
+}
+
+// openPR opens the selected row's pull request in the browser.
+func (m dashModel) openPR() (tea.Model, tea.Cmd) {
+	it, ok := m.current()
+	if !ok || m.open == nil || it.PR == nil || it.PR.URL == "" {
+		m.flash = "no pull request to open"
+		return m, nil
+	}
+	open, url := m.open, it.PR.URL
+	return m, func() tea.Msg { return openedMsg{url: url, err: open(url)} }
+}
+
+// copySelection copies the selected commit's hash, or the selected
+// worktree's branch, to the clipboard.
+func (m dashModel) copySelection() (tea.Model, tea.Cmd) {
+	text := ""
+	if commits := m.focusedCommits(); m.focus == focusCommits && m.commitCursor < len(commits) {
+		text = commits[m.commitCursor].Hash
+	} else if it, ok := m.current(); ok {
+		text = it.Branch
+	}
+	if text == "" {
+		return m, nil
+	}
+	m.flash = "copied " + text
+	return m, tea.SetClipboard(text)
+}
+
+// handleClick selects the row under the pointer; a second click on it soon
+// after switches there.
+func (m dashModel) handleClick(ms tea.Mouse) (tea.Model, tea.Cmd) {
+	if m.confirm != confirmNone || m.showHelp {
+		m.confirm, m.showHelp = confirmNone, false // a click dismisses, as any key does
+		return m, nil
+	}
+	if ms.Button != tea.MouseLeft {
+		return m, nil
+	}
+	path, ok := m.view.hits[ms.Y]
+	if !ok {
+		return m, nil
+	}
+	i := slices.IndexFunc(m.rows(), func(it DashItem) bool { return it.Path == path })
+	if i < 0 {
+		return m, nil
+	}
+	now := time.Now()
+	double := m.lastClick.path == path && now.Sub(m.lastClick.at) < doubleClick
+	m.lastClick = dashClick{path: path, at: now}
+	m.focus = focusWorktrees
+	m.commitCursor = 0
+	m.cursor = i
+	if double {
+		m.switchTo = path
+		return m, tea.Quit
+	}
+	return m, m.dispatchDetail(false)
+}
+
 // toggleFocus swaps focus between the worktree list and the commits list.
 // No-ops if there's nothing to focus into (no commits cached for the
 // currently-selected worktree yet). When entering commits focus, dispatches
@@ -598,7 +821,7 @@ func (m dashModel) toggleFocus() (tea.Model, tea.Cmd) {
 	if m.focus == focusWorktrees {
 		if len(m.focusedCommits()) == 0 {
 			m.flash = "no commits on this branch yet"
-			if m.cursor >= 0 && m.cursor < len(m.items) && m.detailLoading[m.items[m.cursor].Path] {
+			if it, ok := m.current(); ok && m.detailLoading[it.Path] {
 				m.flash = "commits still loading…"
 			}
 			return m, nil
@@ -626,7 +849,8 @@ func (m dashModel) dispatchCommitDetail() tea.Cmd {
 	if m.commitCursor < 0 || m.commitCursor >= len(commits) {
 		return nil
 	}
-	if m.cursor < 0 || m.cursor >= len(m.items) {
+	it, ok := m.current()
+	if !ok {
 		return nil
 	}
 	hash := commits[m.commitCursor].Hash
@@ -637,16 +861,17 @@ func (m dashModel) dispatchCommitDetail() tea.Cmd {
 		return nil
 	}
 	m.commitDetailLoading[hash] = true
-	return fetchCommitDetailCmd(m.fetchCommitDetail, m.items[m.cursor].Path, hash)
+	return fetchCommitDetailCmd(m.fetchCommitDetail, it.Path, hash)
 }
 
 // focusedCommits returns the commit list for the worktree the cursor is on,
 // or nil if none is cached / fetched / available.
 func (m dashModel) focusedCommits() []DashCommit {
-	if m.cursor < 0 || m.cursor >= len(m.items) {
+	it, ok := m.current()
+	if !ok {
 		return nil
 	}
-	cache, ok := m.details[m.items[m.cursor].Path]
+	cache, ok := m.details[it.Path]
 	if !ok || cache.err != nil {
 		return nil
 	}
@@ -702,11 +927,8 @@ func (m dashModel) startRebase() (tea.Model, tea.Cmd) {
 	if m.rebase == nil {
 		return m, nil
 	}
-	if m.cursor < 0 || m.cursor >= len(m.items) {
-		return m, nil
-	}
-	it := m.items[m.cursor]
-	if m.rowBusy(it.Path) {
+	it, ok := m.current()
+	if !ok || m.rowBusy(it.Path) {
 		return m, nil
 	}
 	m.rebases[it.Path] = &dashRebaseState{phase: "running", isBase: it.IsBase}
@@ -778,11 +1000,8 @@ func (m dashModel) startClose() (tea.Model, tea.Cmd) {
 	if m.close == nil {
 		return m, nil
 	}
-	if m.cursor < 0 || m.cursor >= len(m.items) {
-		return m, nil
-	}
-	it := m.items[m.cursor]
-	if !canClose(it) {
+	it, ok := m.current()
+	if !ok || !canClose(it) {
 		return m, nil
 	}
 	if m.rowBusy(it.Path) {
@@ -885,6 +1104,8 @@ var (
 	dStyleSection   = lipgloss.NewStyle().Foreground(lipgloss.Color("14")).Bold(true)
 	dStyleBold      = lipgloss.NewStyle().Bold(true)
 	dStylePlain     = lipgloss.NewStyle()
+	dStyleFaint     = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	dStyleMatch     = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("11"))
 )
 
 // issueRefRe matches GitHub-style issue/PR references in free text (e.g. "#42"
@@ -985,6 +1206,7 @@ const (
 	colReview    = 8
 	colCI        = 8
 	colStatus    = 16
+	colActivity  = 14 // two weeks of commits, a day a column
 )
 
 // layoutMode describes how the dashboard responds to terminal width. Modes
@@ -1013,7 +1235,8 @@ type dashLayout struct {
 	prWidth      int
 	reviewWidth  int
 	ciWidth      int
-	statusWidth  int // used only when mode == layoutNarrow
+	statusWidth  int  // used only when mode == layoutNarrow
+	activity     bool // room for the activity column, after the branch
 }
 
 // tailWidth is the width of the trailing PR/Review/CI cluster (full mode) or
@@ -1076,6 +1299,13 @@ func computeLayout(items []DashItem, termWidth int) dashLayout {
 	}
 
 	switch {
+	case avail >= fixedFull+colActivity+1+colBranchMin+8:
+		// Wide: the activity column goes in first, before the branch takes the slack.
+		lo.mode = layoutFull
+		lo.activity = true
+		fixed := fixedFull + colActivity + 1
+		lo.branchWidth = clampInt(avail-fixed, colBranchMin, colBranchMax)
+		lo.contentWidth = 2 + fixed + lo.branchWidth
 	case avail >= fixedFull+colBranchMin:
 		lo.mode = layoutFull
 		lo.branchWidth = clampInt(avail-fixedFull, colBranchMin, colBranchMax)
@@ -1123,51 +1353,236 @@ func bodyLineCap(termHeight int) int {
 }
 
 func (m dashModel) View() tea.View {
-	content := strings.TrimSuffix(m.render(), "\n")
-	// v2 clips a too-tall frame at the bottom, hiding the footer keys. If the
-	// frame still overflows (e.g. many worktree rows), keep the bottom rows.
-	if lines := strings.Split(content, "\n"); m.height > 0 && len(lines) > m.height {
-		content = strings.Join(lines[len(lines)-m.height:], "\n")
+	if m.view == nil { // a model not made by newDashModel
+		m.view = &dashView{}
 	}
-	v := tea.NewView(content)
+	lines, hits := m.render()
+	// v2 clips a too-tall frame at the bottom, hiding the footer keys. If the
+	// frame still overflows, keep the bottom rows.
+	cut := 0
+	if m.height > 0 && len(lines) > m.height {
+		cut = len(lines) - m.height
+	}
+	m.view.hits = map[int]string{}
+	for y, path := range hits {
+		if y >= cut {
+			m.view.hits[y-cut] = path
+		}
+	}
+	v := tea.NewView(strings.Join(lines[cut:], "\n"))
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	return v
 }
 
-func (m dashModel) render() string {
+// render draws the screen as lines, and says which line shows which worktree.
+func (m dashModel) render() ([]string, map[int]string) {
 	if m.showHelp {
-		return renderHelp(m.focus)
+		return strings.Split(strings.TrimSuffix(renderHelp(m.focus), "\n"), "\n"), nil
 	}
-
-	var b strings.Builder
+	if m.view == nil {
+		m.view = &dashView{}
+	}
+	rows := m.rows()
 	lo := computeLayout(m.items, m.width)
 
 	// Below the narrow threshold: render a minimal hint and stop. We don't try
 	// to squeeze content into a too-narrow viewport — the columns end up wrapped
 	// and unreadable. The user just resizes and the next WindowSizeMsg recovers.
 	if lo.mode == layoutTiny {
-		b.WriteString("\n")
-		b.WriteString("  " + dStyleHeader.Render("WORKTREES") + "\n\n")
-		b.WriteString("  " + dStyleYellow.Render("terminal too narrow") + "\n")
-		b.WriteString("  " + dStyleDim.Render(fmt.Sprintf("need %d cols, have %d — resize and the dashboard returns",
-			minNarrowWidth(lo.nameWidth), m.width)) + "\n\n")
-		b.WriteString("  " + dStyleDim.Render("q quit") + "\n")
-		return b.String()
+		return []string{
+			"",
+			"  " + dStyleHeader.Render("WORKTREES"),
+			"",
+			"  " + dStyleYellow.Render("terminal too narrow"),
+			"  " + dStyleDim.Render(fmt.Sprintf("need %d cols, have %d — resize and the dashboard returns",
+				minNarrowWidth(lo.nameWidth), m.width)),
+			"",
+			"  " + dStyleDim.Render("q quit"),
+		}, nil
 	}
 
+	now := time.Now()
 	ruleWidth := lo.ruleWidth()
+	rule := "  " + dStyleDim.Render(strings.Repeat("─", ruleWidth))
+	hits := map[int]string{}
 
-	// Header
-	b.WriteString("\n")
-	b.WriteString("  " + dStyleHeader.Render("WORKTREES") + "\n")
-	b.WriteString("  " + dStyleDim.Render(strings.Repeat("─", ruleWidth)) + "\n")
+	// Top: title, rule, the graph, and the column headers.
+	title := "  " + dStyleHeader.Render("WORKTREES")
+	if m.filter != "" && !m.filtering {
+		title += "   " + dStyleYellow.Render("/"+m.filter) +
+			dStyleDim.Render(fmt.Sprintf("  %d of %d · esc clears", len(rows), len(m.items)))
+	}
+	out := []string{"", title, rule}
+	if m.showGraph {
+		gl, paths := m.renderGraph(rows, ruleWidth, m.height)
+		for i, l := range gl {
+			if paths[i] != "" {
+				hits[len(out)] = paths[i]
+			}
+			out = append(out, l)
+		}
+		out = append(out, rule)
+	}
+	out = append(out, dStyleDim.Render(tableHeader(lo)))
+	top := len(out)
 
-	// Column headers — shape depends on mode.
-	var header string
+	// Bottom: the footer.
+	var footer []string
+	footer = append(footer, rule)
+	switch {
+	case m.confirm != confirmNone:
+		footer = append(footer, "  "+renderConfirmPrompt(m))
+	case m.filtering:
+		footer = append(footer, "  "+dStyleYellow.Render("/ ")+m.filter+dStyleYellow.Render("▏")+
+			dStyleDim.Render(fmt.Sprintf("   %d of %d · enter keep · esc clear", len(rows), len(m.items))))
+	default:
+		status := buildStatusLine(m)
+		if m.flash != "" {
+			status = dStyleYellow.Render(truncate(m.flash, ruleWidth/2))
+		}
+		for _, line := range layoutFooter(footerKeys(m), status, ruleWidth) {
+			footer = append(footer, "  "+line)
+		}
+	}
+
+	// Middle: the detail panel, and the commit panel when commits have focus.
+	commitFocus := m.focus == focusCommits && m.fetchCommitDetail != nil
+	var detail []string
+	if m.fetchDetail != nil {
+		detail = append([]string{rule}, strings.Split(strings.TrimSuffix(m.renderDetail(lo.detailWidth(), bodyLineCap(m.height)), "\n"), "\n")...)
+	}
+
+	// Share the height: the list gets what the panels leave, but never fewer
+	// than a few worktrees; a list that doesn't fit scrolls, with a line above
+	// and below saying so. The panel gets a fixed share, not its length, so a
+	// row with more detail doesn't move the list.
+	avail := math.MaxInt32
+	if m.height > 0 {
+		avail = m.height - top - len(footer)
+	}
+	panelWant := 0
+	if m.height > 0 && len(detail) > 0 {
+		panelWant = clampInt(int(math.Round(float64(m.height)*0.35)), 4, 18)
+		if commitFocus {
+			panelWant += 8
+		}
+	}
+	budget := len(rows)
+	if budget > avail-panelWant {
+		budget = min(len(rows), max(5, avail-panelWant))
+	}
+	budget = max(0, min(budget, avail))
+
+	if len(rows) == 0 {
+		out = append(out, "    "+dStyleDim.Render("no worktree matches “"+m.filter+"”"))
+	}
+	start, end := 0, len(rows)
+	if budget < len(rows) {
+		room := max(1, budget-2) // the "↑ more" and "↓ more" lines
+		v := m.view
+		v.listTop = clampInt(v.listTop, max(0, m.cursor-room+1), m.cursor)
+		v.listTop = clampInt(v.listTop, 0, max(0, len(rows)-room))
+		start, end = v.listTop, min(len(rows), v.listTop+room)
+	} else {
+		m.view.listTop = 0
+	}
+	more := func(n int, dir string) string {
+		if n <= 0 {
+			return ""
+		}
+		return "    " + dStyleDim.Render(fmt.Sprintf("%s %d more", dir, n))
+	}
+	if budget < len(rows) {
+		out = append(out, more(start, "↑"))
+	}
+	for i := start; i < end; i++ {
+		hits[len(out)] = rows[i].Path
+		out = append(out, m.renderRow(rows[i], i == m.cursor, lo, now))
+	}
+	if budget < len(rows) {
+		out = append(out, more(len(rows)-end, "↓"))
+	}
+
+	rest := avail - (len(out) - top)
+	limit := rest
+	if commitFocus {
+		limit = rest - 6 // leave the commit panel room
+	}
+	shown := detail[:clampInt(limit, 0, len(detail))]
+	out = append(out, shown...)
+	rest -= len(shown)
+
+	if commitFocus && rest >= 3 {
+		room := 0 // 0 = no cap (height unknown before the first WindowSizeMsg)
+		if m.height > 0 {
+			room = rest - 1
+		}
+		out = append(out, rule)
+		out = append(out, strings.Split(strings.TrimSuffix(m.renderCommitDetail(lo.detailWidth(), room), "\n"), "\n")...)
+	}
+	return append(out, footer...), hits
+}
+
+// renderGraph draws the git graph, up to a third of the pane, scrolled to keep
+// the cursor's row in view. Each line comes with its worktree's path, or "".
+func (m dashModel) renderGraph(rows []DashItem, width, height int) ([]string, []string) {
+	gutter := 4
+	for _, it := range rows {
+		gutter = max(gutter, lipgloss.Width(it.ShortName))
+	}
+	gutter = min(20, gutter+2)
+	var base *DashItem
+	for i := range m.items {
+		if m.items[i].IsBase {
+			base = &m.items[i]
+		}
+	}
+	graph := buildGraph(rows, width-gutter, base)
+	room := len(graph)
+	if height > 0 {
+		room = min(len(graph), max(3, height/3))
+	}
+	cur, _ := m.current()
+	gi := max(0, slices.IndexFunc(graph, func(r graphRow) bool { return r.path == cur.Path }))
+	v := m.view
+	v.graphTop = clampInt(v.graphTop, max(0, gi-room+1), gi)
+	v.graphTop = clampInt(v.graphTop, 0, len(graph)-room)
+
+	var lines, paths []string
+	for i, r := range graph[v.graphTop : v.graphTop+room] {
+		on := r.path != "" && r.path == cur.Path
+		labelStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+		if on {
+			labelStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(r.color)).Bold(true)
+		}
+		var b strings.Builder
+		b.WriteString(labelStyle.Render(padAnsi(truncate(r.label, gutter-2), gutter)))
+		for _, c := range r.cells {
+			b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color(c.color)).Bold(on).Render(c.glyph))
+		}
+		if v.graphTop+i == 0 {
+			b.WriteString(dStyleFaint.Render("  head"))
+		}
+		line := b.String()
+		if on {
+			line = dStyleCursorRow.Render(padAnsi(line, width))
+		}
+		lines = append(lines, "  "+line)
+		paths = append(paths, r.path)
+	}
+	return lines, paths
+}
+
+// tableHeader is the column header line for the layout.
+func tableHeader(lo dashLayout) string {
+	branch := fmt.Sprintf("%-*s", lo.branchWidth, "Branch")
+	if lo.activity {
+		branch += " " + fmt.Sprintf("%-*s", colActivity, "Activity")
+	}
 	if lo.mode == layoutFull {
-		header = fmt.Sprintf("    %-*s  %-*s %-*s %-*s %-*s %-*s %-*s %-*s",
-			lo.nameWidth, "Name",
-			lo.branchWidth, "Branch",
+		return fmt.Sprintf("    %-*s  %s %-*s %-*s %-*s %-*s %-*s %-*s",
+			lo.nameWidth, "Name", branch,
 			lo.ageWidth, "Commit",
 			lo.dirtyWidth, "Dirty",
 			lo.syncWidth, "Sync",
@@ -1175,58 +1590,14 @@ func (m dashModel) render() string {
 			lo.reviewWidth, "Review",
 			lo.ciWidth, "CI",
 		)
-	} else {
-		header = fmt.Sprintf("    %-*s  %-*s %-*s %-*s %-*s %-*s",
-			lo.nameWidth, "Name",
-			lo.branchWidth, "Branch",
-			lo.ageWidth, "Commit",
-			lo.dirtyWidth, "Dirty",
-			lo.syncWidth, "Sync",
-			lo.statusWidth, "Status",
-		)
 	}
-	b.WriteString(dStyleDim.Render(header) + "\n")
-
-	// Rows
-	for i, it := range m.items {
-		b.WriteString(m.renderRow(it, i == m.cursor, lo))
-		b.WriteString("\n")
-	}
-
-	// Detail panel for the focused row
-	if m.fetchDetail != nil {
-		b.WriteString("  " + dStyleDim.Render(strings.Repeat("─", ruleWidth)) + "\n")
-		b.WriteString(m.renderDetail(lo.detailWidth(), bodyLineCap(m.height)))
-	}
-
-	// Third panel: commit detail — only when commits pane is focused.
-	if m.focus == focusCommits && m.fetchCommitDetail != nil {
-		b.WriteString("  " + dStyleDim.Render(strings.Repeat("─", ruleWidth)) + "\n")
-		// Rows left after everything above and the 2-line footer. 0 = no cap
-		// (height unknown before the first WindowSizeMsg).
-		room := 0
-		if m.height > 0 {
-			room = max(2, m.height-strings.Count(b.String(), "\n")-2)
-		}
-		b.WriteString(m.renderCommitDetail(lo.detailWidth(), room))
-	}
-
-	// Footer
-	b.WriteString("  " + dStyleDim.Render(strings.Repeat("─", ruleWidth)) + "\n")
-
-	if m.confirm != confirmNone {
-		b.WriteString("  " + renderConfirmPrompt(m) + "\n")
-	} else {
-		status := buildStatusLine(m)
-		if m.flash != "" {
-			status = dStyleYellow.Render(m.flash)
-		}
-		for _, line := range layoutFooter(footerKeys(m), status, ruleWidth) {
-			b.WriteString("  " + line + "\n")
-		}
-	}
-
-	return b.String()
+	return fmt.Sprintf("    %-*s  %s %-*s %-*s %-*s %-*s",
+		lo.nameWidth, "Name", branch,
+		lo.ageWidth, "Commit",
+		lo.dirtyWidth, "Dirty",
+		lo.syncWidth, "Sync",
+		lo.statusWidth, "Status",
+	)
 }
 
 // renderConfirmPrompt renders the inline footer prompt shown while a
@@ -1287,6 +1658,11 @@ var worktreeKeyHelp = []dashKey{
 	{"r", "rebase", true},
 	{"R", "rebase all", true},
 	{"c", "close", true},
+	{"/", "filter", true},
+	{"o", "open PR", false},
+	{"y", "copy branch", false},
+	{"d", "show or hide the git graph", false},
+	{"click", "select · double-click switches", false},
 	{"esc", "back, then quit", false},
 	{"?", "help", true},
 	{"q", "quit", true},
@@ -1297,6 +1673,7 @@ var commitKeyHelp = []dashKey{
 	{"g/G", "first/last commit", false},
 	{"esc", "back", true},
 	{"s", "switch", true},
+	{"y", "copy hash", false},
 	{"?", "help", true},
 	{"q", "quit", true},
 }
@@ -1304,13 +1681,16 @@ var commitKeyHelp = []dashKey{
 // glyphHelp explains the table glyphs in the help overlay.
 var glyphHelp = []dashKey{
 	{"●", "current worktree", false},
+	{"▁▃▇", "commits a day, last two weeks", false},
 	{"Dirty N", "N changed files", false},
 	{"⇣N ⇡N", "commits behind / ahead of base", false},
 	{"✓", "in sync, approved, or checks pass", false},
 	{"✗", "changes requested or checks fail", false},
 	{"◐", "pending", false},
 	{"○", "no reviews or checks yet", false},
+	{"█▌░", "checks finished so far", false},
 	{"⬆N", "N unpushed commits", false},
+	{"tinted", "changed since the last refresh", false},
 	{"dim row", "stale: quiet, no open PR", false},
 }
 
@@ -1326,11 +1706,7 @@ func footerKeys(m dashModel) []string {
 	} else {
 		// cursor out of range only happens when items is empty — treat
 		// actions as disabled then.
-		var cur DashItem
-		rowExists := m.cursor >= 0 && m.cursor < len(m.items)
-		if rowExists {
-			cur = m.items[m.cursor]
-		}
+		cur, rowExists := m.current()
 		busy := rowExists && m.rowBusy(cur.Path)
 		enabled["s"] = rowExists
 		enabled["r"] = rowExists && !busy
@@ -1420,7 +1796,8 @@ func buildStatusLine(m dashModel) string {
 	return dStyleDim.Render(fmt.Sprintf("updated %s ago", elapsed))
 }
 
-func (m dashModel) renderRow(it DashItem, isCursor bool, lo dashLayout) string {
+func (m dashModel) renderRow(it DashItem, isCursor bool, lo dashLayout, now time.Time) string {
+	fl := func(cell, s string) string { return m.flashed(it.Path, cell, s, now) }
 	currentGlyph := "  "
 	if it.IsCurrent {
 		currentGlyph = dStyleCurrent.Render("● ")
@@ -1430,34 +1807,39 @@ func (m dashModel) renderRow(it DashItem, isCursor bool, lo dashLayout) string {
 		cursorGlyph = dStyleCursor.Render("▸ ")
 	}
 
-	short := truncate(it.ShortName, lo.nameWidth)
-	shortRendered := dStyleName.Render(fmt.Sprintf("%-*s", lo.nameWidth, short))
+	nameStyle := dStyleName
 	if it.StaleDimmed {
-		shortRendered = dStyleDim.Render(fmt.Sprintf("%-*s", lo.nameWidth, short))
+		nameStyle = dStyleDim
 	}
+	name := fl("name", padAnsi(highlightMatch(truncate(it.ShortName, lo.nameWidth), m.filter, nameStyle), lo.nameWidth))
 
 	branch := ""
 	if it.Branch != it.ShortName {
 		branch = it.Branch
 	}
-	branchRendered := dStyleBranch.Render(fmt.Sprintf("%-*s", lo.branchWidth, truncate(branch, lo.branchWidth)))
+	branchRendered := padAnsi(highlightMatch(truncate(branch, lo.branchWidth), m.filter, dStyleBranch), lo.branchWidth)
+	if lo.activity {
+		style := dStyleGreen
+		if it.StaleDimmed {
+			style = dStyleDim
+		}
+		branchRendered += " " + sparkline(it.Activity, colActivity, style)
+	}
 
-	age := fmt.Sprintf("%-*s", lo.ageWidth, it.Age)
 	// Recent commits get a green tint so fresh worktrees pop. Stale rows always
 	// stay dim (StaleDimmed is set by the cmd layer based on the threshold).
 	ageStyle := styleForAge(it.Age)
 	if it.StaleDimmed {
 		ageStyle = dStyleDim
 	}
-	ageRendered := ageStyle.Render(age)
+	age := fl("age", fitCell(lo.ageWidth, ageStyle.Render(it.Age)))
 
-	dirty := dStyleDim.Render(fmt.Sprintf("%-*s", lo.dirtyWidth, "—"))
+	dirty := dStyleDim.Render("—")
 	if it.DirtyCount > 0 {
-		dirty = dStyleYellow.Render(fmt.Sprintf("%-*d", lo.dirtyWidth, it.DirtyCount))
+		dirty = dStyleYellow.Render(fmt.Sprint(it.DirtyCount))
 	}
-
-	sync := buildSync(it)
-	syncRendered := padAnsi(sync, lo.syncWidth)
+	dirty = fl("dirty", fitCell(lo.dirtyWidth, dirty))
+	sync := fl("sync", fitCell(lo.syncWidth, buildSync(it)))
 
 	// Tail cluster: PR/Review/CI in full mode, single Status cell in narrow mode.
 	// Per-row overlays (close, rebase) fill the same slot width so they line up
@@ -1470,16 +1852,15 @@ func (m dashModel) renderRow(it DashItem, isCursor bool, lo dashLayout) string {
 	case m.rebases[it.Path] != nil:
 		tail = renderRebaseCell(m.rebases[it.Path], tailW)
 	case lo.mode == layoutNarrow:
-		tail = padAnsi(buildStatusCell(it), lo.statusWidth)
+		tail = fl("ci", fitCell(lo.statusWidth, buildStatusCell(it)))
 	default:
 		pr, review, ci := buildPRCells(it)
-		tail = padAnsi(pr, lo.prWidth) + " " + padAnsi(review, lo.reviewWidth) + " " + padAnsi(ci, lo.ciWidth)
+		tail = fl("pr", fitCell(lo.prWidth, pr)) + " " + fl("review", fitCell(lo.reviewWidth, review...)) +
+			" " + fl("ci", fitCell(lo.ciWidth, ci...))
 	}
 
 	row := fmt.Sprintf("%s%s%s  %s %s %s %s %s",
-		cursorGlyph, currentGlyph, shortRendered, branchRendered,
-		ageRendered, dirty, syncRendered, tail,
-	)
+		cursorGlyph, currentGlyph, name, branchRendered, age, dirty, sync, tail)
 
 	if isCursor {
 		// Re-render the whole row with a background tint. Lipgloss will preserve
@@ -1495,10 +1876,10 @@ func (m dashModel) renderRow(it DashItem, isCursor bool, lo dashLayout) string {
 // body lines may be shown before truncation kicks in. Callers compute bodyMax
 // from terminal height — see View().
 func (m dashModel) renderDetail(width, bodyMax int) string {
-	if m.cursor < 0 || m.cursor >= len(m.items) {
+	it, ok := m.current()
+	if !ok {
 		return ""
 	}
-	it := m.items[m.cursor]
 
 	var b strings.Builder
 
@@ -1513,7 +1894,7 @@ func (m dashModel) renderDetail(width, bodyMax int) string {
 	// raw title first and re-apply the bold style.
 	var prefix, titleRendered, authorRendered string
 	if hasPR {
-		prefix = dStyleBlue.Render(fmt.Sprintf("PR #%d", it.PR.Number)) + "  "
+		prefix = prLink(it.PR, fmt.Sprintf("PR #%d", it.PR.Number)) + "  "
 		if cache.data.PRAuthor != "" {
 			authorRendered = dStyleCyan.Render("@" + cache.data.PRAuthor)
 		}
@@ -1614,7 +1995,7 @@ func (m dashModel) renderDetail(width, bodyMax int) string {
 	if len(d.Checks) > 0 {
 		fmt.Fprintf(&b, "  %s        %s\n",
 			dStyleSection.Render("CI"),
-			buildChecksLine(d.Checks, width-12),
+			buildChecksLine(d.Checks, width-12, time.Now()),
 		)
 	}
 
@@ -2008,7 +2389,7 @@ func checkRank(state string) int {
 	return 1
 }
 
-func buildChecksLine(checks []DashCheck, maxWidth int) string {
+func buildChecksLine(checks []DashCheck, maxWidth int, now time.Time) string {
 	checks = slices.Clone(checks)
 	slices.SortStableFunc(checks, func(a, b DashCheck) int {
 		return cmp.Compare(checkRank(a.State), checkRank(b.State))
@@ -2025,8 +2406,17 @@ func buildChecksLine(checks []DashCheck, maxWidth int) string {
 		default:
 			glyph = dStyleYellow.Render("◐")
 		}
-		piece := glyph + " " + c.Name
-		w := 1 + 1 + len(c.Name) + 3
+		name := c.Name
+		if c.URL != "" {
+			name = lipgloss.NewStyle().Hyperlink(c.URL).Render(c.Name)
+		}
+		piece := glyph + " " + name
+		w := 1 + 1 + lipgloss.Width(c.Name) + 3
+		if t, err := time.Parse(time.RFC3339, c.StartedAt); err == nil && c.State == "pending" {
+			el := formatElapsed(now.Sub(t))
+			piece += " " + dStyleDim.Render(el)
+			w += 1 + len(el)
+		}
 		if used+w > maxWidth && i > 0 {
 			parts = append(parts, dStyleDim.Render(fmt.Sprintf("+%d more", len(checks)-i)))
 			break
@@ -2113,7 +2503,7 @@ func buildStatusCell(it DashItem) string {
 	if it.IsBase || it.PR == nil {
 		return dStyleDim.Render("—")
 	}
-	pr := dStyleBlue.Render(fmt.Sprintf("#%d", it.PR.Number))
+	pr := prLink(it.PR, fmt.Sprintf("#%d", it.PR.Number))
 	switch it.PR.State {
 	case "merged":
 		return pr + " " + dStyleGreen.Render("merged")
@@ -2136,45 +2526,41 @@ func buildStatusCell(it DashItem) string {
 	return pr
 }
 
-func buildPRCells(it DashItem) (pr, review, ci string) {
-	if it.IsBase {
-		return dStyleDim.Render("—"), "", ""
+// buildPRCells gives the PR cell, then the review and CI cells' forms,
+// longest first, for fitCell.
+func buildPRCells(it DashItem) (pr string, review, ci []string) {
+	if it.IsBase || it.PR == nil {
+		return dStyleDim.Render("—"), nil, nil
 	}
-	if it.PR == nil {
-		return dStyleDim.Render("—"), "", ""
-	}
-	pr = dStyleBlue.Render(fmt.Sprintf("#%d", it.PR.Number))
+	pr = prLink(it.PR, fmt.Sprintf("#%d", it.PR.Number))
 	switch it.PR.State {
 	case "merged":
-		review = dStyleGreen.Render("merged")
-		ci = dStyleYellow.Render("stale")
-		return
+		return pr, []string{dStyleGreen.Render("merged")}, []string{dStyleYellow.Render("stale")}
 	case "closed":
-		review = dStyleRed.Render("closed")
-		ci = dStyleYellow.Render("stale")
-		return
+		return pr, []string{dStyleRed.Render("closed")}, []string{dStyleYellow.Render("stale")}
 	}
-
-	review = buildReviewGlyphs(it.PR.Review)
-	ci = buildCIGlyphs(it.PR.CI, it.Unpushed)
-	return
+	c := it.PR.CI
+	if c.Pending > 0 {
+		// A bar fills as checks finish; the count keeps a fixed width so the bar doesn't jump.
+		style := dStyleYellow
+		if c.Fail > 0 {
+			style = dStyleRed
+		}
+		label := fmt.Sprintf("%6s", fmt.Sprintf(" %d/%d", c.Pass+c.Fail, c.Total))
+		ci = []string{meterBar(float64(c.Pass+c.Fail)/float64(c.Total), colCI-6, style) + style.Render(label)}
+	} else {
+		ci = []string{buildCIGlyphs(c, it.Unpushed), buildCIGlyphs(c, 0)}
+	}
+	return pr, buildReviewForms(it.PR.Review), ci
 }
 
-func buildReviewGlyphs(r DashReview) string {
-	var parts []string
-	if r.Approved > 0 {
-		parts = append(parts, dStyleGreen.Render(strings.Repeat("✓", r.Approved)))
+// prLink renders text in the PR blue, linked to the PR when its URL is known.
+func prLink(pr *DashPR, text string) string {
+	style := dStyleBlue
+	if pr.URL != "" {
+		style = style.Hyperlink(pr.URL)
 	}
-	if r.Changes > 0 {
-		parts = append(parts, dStyleRed.Render(strings.Repeat("✗", r.Changes)))
-	}
-	if r.Pending > 0 {
-		parts = append(parts, dStyleBlue.Render(strings.Repeat("◐", r.Pending)))
-	}
-	if len(parts) == 0 {
-		return dStyleDim.Render("○")
-	}
-	return strings.Join(parts, "")
+	return style.Render(text)
 }
 
 func buildCIGlyphs(c DashCI, unpushed int) string {

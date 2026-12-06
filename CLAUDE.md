@@ -107,6 +107,7 @@ Anything that looks at every worktree must hold up at 200 of them without costin
 - Per-worktree git calls run through `forEachParallel` (list.go), each writing only its own slot so rows keep worktree order. Never loop over worktrees spawning git serially.
 - Facts about branches come from one call for all of them: `git.BranchStats` gives ahead/behind and commit time via `for-each-ref`. It errors on git older than 2.41 or a base that doesn't resolve, and it describes branch tips, so `collectWorktreeInfos` falls back to the per-worktree calls then and for a detached HEAD.
 - `git status` goes through `statusArgs` (status.go), which passes `--no-optional-locks`. Plain status takes `index.lock`, and a wt command reading a worktree would make a commit running there fail.
+- GitHub quota is spent per branch (`github.SearchCount` searches per PR state), so anything that polls must scale its interval with it. The dashboard holds PR data in `dashPRs` (dash.go): every tick for a workspace that fits one search, less often as branches grow, with a new branch looked up alone right away. Don't call `fetchPRData` from a refresh loop directly.
 
 Check changes here with `scripts/bench-worktrees.sh -b old/wt -b new/wt 1 5 50 200`.
 

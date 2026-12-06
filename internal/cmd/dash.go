@@ -3,7 +3,10 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/mvwi/wt/internal/git"
 	"github.com/mvwi/wt/internal/github"
@@ -21,6 +24,10 @@ var dashCmd = &cobra.Command{
 
 Renders the same data as 'wt list' but refreshes periodically and supports
 keyboard navigation. Press enter on a row to switch to that worktree.
+
+Git state refreshes every 15 seconds. PR status does too in a small
+workspace; with many branches it refreshes less often to stay within
+GitHub's API limits, and the footer shows how old it is.
 
 For one-shot or scripted output, use 'wt list' instead.`,
 	Example: `  wt dash   Open the live dashboard`,
@@ -49,7 +56,8 @@ func runDash(cmd *cobra.Command, args []string) error {
 	// Initial load — show a spinner while we collect the slow PR data so the
 	// TUI starts up with a fully populated table.
 	spin := ui.NewSpinner("Loading dashboard")
-	initial, err := gatherDashItems(ctx, cwd)
+	prs := &dashPRs{fetch: fetchPRData}
+	initial, err := gatherDashItems(ctx, cwd, prs)
 	spin.Stop()
 	if err != nil {
 		return err
@@ -57,7 +65,7 @@ func runDash(cmd *cobra.Command, args []string) error {
 
 	gather := func() ([]tui.DashItem, error) {
 		// cwd is read once at start: IsCurrent is a hint, not a correctness need.
-		return gatherDashItems(ctx, cwd)
+		return gatherDashItems(ctx, cwd, prs)
 	}
 
 	closeFn := func(path, branch string) error {
@@ -84,6 +92,7 @@ func runDash(cmd *cobra.Command, args []string) error {
 		FetchCommitDetail: gatherCommitDetail,
 		Rebase:            rebase,
 		Open:              openInBrowser,
+		PRAge:             prs.age,
 	})
 	if err != nil {
 		return err
@@ -272,9 +281,112 @@ func firstParagraph(body string) string {
 	return strings.TrimSpace(body)
 }
 
+// dashPRInterval is how often the dashboard asks GitHub about PRs when one
+// search per state covers every branch. It matches the dashboard's own
+// refresh tick, so a small workspace gets fresh PR data on every refresh.
+const dashPRInterval = 15 * time.Second
+
+// dashPRMaxInterval caps how stale PR data may get, whatever the branch count.
+const dashPRMaxInterval = 10 * time.Minute
+
+// dashPRs holds the dashboard's PR data between refreshes. Git state is local
+// and refreshes on every tick; PR data costs GitHub API quota in proportion to
+// the number of branches, so it refreshes less often as that number grows.
+// The dashboard then spends about the same quota per hour at any size.
+type dashPRs struct {
+	fetch func(branches []string) (open, merged, closed []github.PR, err error)
+
+	mu                   sync.Mutex
+	open, merged, closed []github.PR
+	covered              map[string]bool // branches the data was fetched for
+	fetching             bool
+	fetchedAt            time.Time
+	interval             time.Duration
+}
+
+// prRefreshInterval scales the refresh interval with the number of searches
+// a fetch takes.
+func prRefreshInterval(branches []string) time.Duration {
+	return min(dashPRInterval*time.Duration(max(1, github.SearchCount(branches))), dashPRMaxInterval)
+}
+
+// get returns PR data for branches, fetching when it is due. A branch that
+// appeared since the last fetch is looked up on its own right away, so a new
+// worktree's PR shows up without waiting out the interval.
+//
+// The lock is never held across a fetch: the footer reads age() on every
+// render, and a fetch can take a while.
+func (p *dashPRs) get(branches []string) (open, merged, closed []github.PR) {
+	p.mu.Lock()
+	p.interval = prRefreshInterval(branches)
+	// Half a tick of slack: a fetch that took a moment must not push a
+	// refresh that is due on this tick out to the next one.
+	first := p.fetchedAt.IsZero()
+	due := first || time.Since(p.fetchedAt) >= p.interval-dashPRInterval/2
+	var added []string
+	if !due {
+		for _, b := range branches {
+			if !p.covered[b] {
+				added = append(added, b)
+			}
+		}
+	}
+	if p.fetching || (!due && len(added) == 0) {
+		defer p.mu.Unlock()
+		return p.open, p.merged, p.closed
+	}
+	p.fetching = true
+	p.mu.Unlock()
+
+	start := time.Now()
+	want := branches
+	if !due {
+		want = added
+	}
+	o, m, c, err := p.fetch(want)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fetching = false
+	switch {
+	case !due:
+		// Append to fresh slices: the old ones are still being read by
+		// whoever got them from the last call.
+		p.open = append(slices.Clone(p.open), o...)
+		p.merged = append(slices.Clone(p.merged), m...)
+		p.closed = append(slices.Clone(p.closed), c...)
+		for _, b := range added {
+			p.covered[b] = true
+		}
+	case err == nil || first:
+		p.open, p.merged, p.closed = o, m, c
+		p.covered = make(map[string]bool, len(branches))
+		for _, b := range branches {
+			p.covered[b] = true
+		}
+		p.fetchedAt = start
+	default:
+		// A failed refresh keeps the last good data: the next try may be
+		// minutes away, and blank PR columns that long would look like no PRs.
+		p.fetchedAt = start
+	}
+	return p.open, p.merged, p.closed
+}
+
+// age is how old the PR data is, or 0 while it refreshes on every tick: the
+// dashboard's own "updated" time already covers that case.
+func (p *dashPRs) age() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fetchedAt.IsZero() || p.interval <= dashPRInterval {
+		return 0
+	}
+	return time.Since(p.fetchedAt)
+}
+
 // gatherDashItems collects worktree + PR data and converts to TUI items.
 // Reuses the existing list helpers so dash and list stay in sync.
-func gatherDashItems(ctx *cmdContext, cwd string) ([]tui.DashItem, error) {
+func gatherDashItems(ctx *cmdContext, cwd string, prs *dashPRs) ([]tui.DashItem, error) {
 	worktrees, err := git.ListWorktrees()
 	if err != nil {
 		return nil, err
@@ -284,7 +396,7 @@ func gatherDashItems(ctx *cmdContext, cwd string) ([]tui.DashItem, error) {
 
 	var openPRs, mergedPRs, closedPRs []github.PR
 	if github.IsAvailable() {
-		openPRs, mergedPRs, closedPRs, _ = fetchPRData(branches)
+		openPRs, mergedPRs, closedPRs = prs.get(branches)
 	}
 
 	staleThreshold := ctx.Config.EffectiveStaleThreshold()

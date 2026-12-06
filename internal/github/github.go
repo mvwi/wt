@@ -277,6 +277,12 @@ func headQueries(heads []string) []string {
 	return queries
 }
 
+// SearchCount is how many searches ListPRs runs per state for these heads:
+// the unit of GitHub cost a caller can budget against.
+func SearchCount(heads []string) int {
+	return len(headQueries(heads))
+}
+
 // PRDetail is the rich PR info used by the dashboard detail panel.
 // Fetched on demand — kept separate from the lighter `PR` returned by ListPRs.
 type PRDetail struct {

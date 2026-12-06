@@ -481,3 +481,26 @@ func TestDashErrorsAndCopyStripControl(t *testing.T) {
 		t.Errorf("copied a branch with control characters: flash %q", next.(dashModel).flash)
 	}
 }
+
+func TestStatusLineShowsPRAgeOnlyWhenSlower(t *testing.T) {
+	m := newDashModel(DashConfig{})
+	if got := plain(buildStatusLine(m)); strings.Contains(got, "PRs") {
+		t.Errorf("no PRAge: got %q", got)
+	}
+	age := 20 * time.Second
+	m = newDashModel(DashConfig{PRAge: func() time.Duration { return age }})
+	if got := plain(buildStatusLine(m)); strings.Contains(got, "PRs") {
+		t.Errorf("PR data under a minute old: got %q", got)
+	}
+	age = 3*time.Minute + 40*time.Second
+	if got := plain(buildStatusLine(m)); !strings.HasSuffix(got, "· PRs 3m ago") {
+		t.Errorf("got %q, want it to end with the PR age", got)
+	}
+	for _, width := range []int{40, 78} {
+		for _, l := range layoutFooter(footerKeys(m), buildStatusLine(m), width) {
+			if w := lipgloss.Width(l); w > width {
+				t.Errorf("width %d: line %q is %d wide", width, plain(l), w)
+			}
+		}
+	}
+}

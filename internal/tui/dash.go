@@ -139,6 +139,9 @@ type DashConfig struct {
 	Rebase func(path, branch string) (commits int, err error)
 	// Open shows a URL in the browser (`o` on a row with a PR). Pass nil to disable.
 	Open func(url string) error
+	// PRAge reports how old the PR columns are when they refresh less often
+	// than the rest of the table, or 0 when they don't. Nil means 0.
+	PRAge func() time.Duration
 }
 
 // RunDashboard launches the interactive worktree dashboard. The dashboard owns
@@ -168,6 +171,7 @@ func newDashModel(cfg DashConfig) dashModel {
 		showGraph:           true,
 		flashes:             map[string]dashFlash{},
 		view:                &dashView{},
+		prAge:               cfg.PRAge,
 		closes:              map[string]*dashCloseState{},
 		rebases:             map[string]*dashRebaseState{},
 		details:             map[string]*dashDetailCache{},
@@ -224,6 +228,7 @@ type dashModel struct {
 	fetchDetail         func(item DashItem) (DashDetail, error)
 	fetchCommitDetail   func(worktreePath, hash string) (DashCommitDetail, error)
 	rebase              func(path, branch string) (int, error)
+	prAge               func() time.Duration
 	closes              map[string]*dashCloseState // keyed by worktree path
 	rebases             map[string]*dashRebaseState
 	details             map[string]*dashDetailCache
@@ -1794,7 +1799,14 @@ func buildStatusLine(m dashModel) string {
 		return dStyleDim.Render("refreshing…")
 	}
 	elapsed := time.Since(m.lastRefresh).Truncate(time.Second)
-	return dStyleDim.Render(fmt.Sprintf("updated %s ago", elapsed))
+	status := fmt.Sprintf("updated %s ago", elapsed)
+	// PR data on a slower schedule than the table: say how old it is.
+	if m.prAge != nil {
+		if age := m.prAge().Truncate(time.Minute); age > 0 {
+			status += fmt.Sprintf(" · PRs %dm ago", int(age.Minutes()))
+		}
+	}
+	return dStyleDim.Render(status)
 }
 
 func (m dashModel) renderRow(it DashItem, isCursor bool, lo dashLayout, now time.Time) string {

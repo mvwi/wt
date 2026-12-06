@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"runtime"
 
 	"github.com/mvwi/wt/internal/github"
 	"github.com/spf13/cobra"
@@ -61,15 +60,5 @@ func feedbackViaBrowser(title string) error {
 	if title != "" {
 		issueURL += "?title=" + url.QueryEscape(title)
 	}
-
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", issueURL)
-	case "linux":
-		cmd = exec.Command("xdg-open", issueURL)
-	default:
-		return fmt.Errorf("cannot open browser on %s — visit %s", runtime.GOOS, issueURL)
-	}
-	return cmd.Run()
+	return openInBrowser(issueURL)
 }

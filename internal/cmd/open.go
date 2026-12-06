@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"os/exec"
+	"runtime"
 
 	"github.com/mvwi/wt/internal/git"
 	"github.com/mvwi/wt/internal/github"
@@ -70,4 +72,18 @@ func runOpen(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w\n   If %s has no PR yet, run wt submit and create one", err, branch)
 	}
 	return nil
+}
+
+// openInBrowser shows a URL in the default browser.
+func openInBrowser(u string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", u)
+	case "linux":
+		cmd = exec.Command("xdg-open", u)
+	default:
+		return fmt.Errorf("cannot open browser on %s — visit %s", runtime.GOOS, u)
+	}
+	return cmd.Run()
 }

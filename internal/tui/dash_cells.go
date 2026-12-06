@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -161,3 +162,49 @@ func stripControl(s string) string {
 }
 
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) }
+
+// cleanBlock is stripControl for text that keeps its line breaks and tabs.
+func cleanBlock(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// Branch names, commit messages and PR text come from whoever wrote them;
+// the clean* functions strip their control characters as they enter the
+// dashboard, so none can draw escape sequences: links, images, colours.
+// Paths stay as they are: they're keys, and git quotes control bytes in them.
+
+func cleanItems(items []DashItem) []DashItem {
+	out := slices.Clone(items)
+	for i := range out {
+		out[i].ShortName = stripControl(out[i].ShortName)
+		out[i].Branch = stripControl(out[i].Branch)
+	}
+	return out
+}
+
+func cleanDetail(d DashDetail) DashDetail {
+	d.PRTitle = stripControl(d.PRTitle)
+	d.PRAuthor = stripControl(d.PRAuthor)
+	d.PRBody = cleanBlock(d.PRBody)
+	d.Commits = slices.Clone(d.Commits)
+	for i := range d.Commits {
+		d.Commits[i].Subject = stripControl(d.Commits[i].Subject)
+	}
+	d.Checks = slices.Clone(d.Checks)
+	for i := range d.Checks {
+		d.Checks[i].Name = stripControl(d.Checks[i].Name)
+	}
+	return d
+}
+
+func cleanCommitDetail(d DashCommitDetail) DashCommitDetail {
+	d.Author = stripControl(d.Author)
+	d.Subject = stripControl(d.Subject)
+	d.Body = cleanBlock(d.Body)
+	return d
+}

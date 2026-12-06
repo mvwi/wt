@@ -158,7 +158,7 @@ func RunDashboard(cfg DashConfig) (DashResult, error) {
 
 func newDashModel(cfg DashConfig) dashModel {
 	return dashModel{
-		items:               cfg.Initial,
+		items:               cleanItems(cfg.Initial),
 		gather:              cfg.Gather,
 		close:               cfg.Close,
 		fetchDetail:         cfg.FetchDetail,
@@ -565,7 +565,7 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		prev, hadPrev := m.current()
 		m.markChanges(m.items, msg.items, time.Now())
-		m.items = msg.items
+		m.items = cleanItems(msg.items)
 		m.lastErr = nil
 		m.lastRefresh = time.Now()
 		// Keep the cursor on the same worktree when rows come and go.
@@ -585,7 +585,7 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case detailLoadedMsg:
 		delete(m.detailLoading, msg.path)
-		m.details[msg.path] = &dashDetailCache{data: msg.data, err: msg.err}
+		m.details[msg.path] = &dashDetailCache{data: cleanDetail(msg.data), err: msg.err}
 		// Clamp commit cursor if the refreshed commit list shrunk under our feet.
 		if it, ok := m.current(); ok && msg.path == it.Path {
 			if n := len(msg.data.Commits); m.commitCursor >= n {
@@ -598,7 +598,7 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case commitDetailLoadedMsg:
 		delete(m.commitDetailLoading, msg.hash)
-		m.commitDetails[msg.hash] = &dashCommitDetailCache{data: msg.data, err: msg.err}
+		m.commitDetails[msg.hash] = &dashCommitDetailCache{data: cleanCommitDetail(msg.data), err: msg.err}
 		return m, nil
 
 	case dashRebaseDoneMsg:
@@ -2406,7 +2406,7 @@ func buildChecksLine(checks []DashCheck, maxWidth int, now time.Time) string {
 		default:
 			glyph = dStyleYellow.Render("◐")
 		}
-		name := stripControl(c.Name)
+		name := c.Name
 		if safeURL(c.URL) {
 			name = lipgloss.NewStyle().Hyperlink(c.URL).Render(name)
 		}

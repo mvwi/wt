@@ -441,3 +441,25 @@ func TestHighlightMatchOddCase(t *testing.T) {
 		t.Errorf("highlightMatch = %q", got)
 	}
 }
+
+// Text from branches, commits and PRs can't reach the terminal with escape
+// sequences in it: a commit subject could otherwise plant its own link.
+func TestDashStripsControlFromOutsideText(t *testing.T) {
+	evil := "x\x1b]8;;file:///etc/passwd\x1b\\y\u009b2J"
+	m := newDashModel(DashConfig{
+		Initial:     []DashItem{{Path: "/r/a", ShortName: "a" + evil, Branch: "me/" + evil}},
+		FetchDetail: func(DashItem) (DashDetail, error) { return DashDetail{}, nil },
+	})
+	next, _ := m.Update(detailLoadedMsg{path: "/r/a", data: DashDetail{
+		PRTitle: evil, PRBody: "line\n" + evil, Commits: []DashCommit{{Hash: "abc", Subject: evil}},
+	}})
+	m = next.(dashModel)
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	out := next.(dashModel).View().Content
+	if strings.Contains(out, "file:///etc/passwd\x1b") || strings.Contains(out, "\u009b") {
+		t.Errorf("control characters reached the screen:\n%q", out)
+	}
+	if d := m.details["/r/a"].data; d.PRBody != "line\nx]8;;file:///etc/passwd\\y2J" {
+		t.Errorf("PRBody = %q: newlines should stay, control characters go", d.PRBody)
+	}
+}

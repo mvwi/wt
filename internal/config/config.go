@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -144,6 +145,21 @@ func Load(dir, repoName string) (*Config, error) {
 			repoCfg.Hooks = HooksConfig{}
 		}
 		mergeConfig(cfg, &repoCfg)
+	}
+
+	// These go into git command lines. One starting with "-" would be read as
+	// an option: remote = "--upload-pack=cmd" runs cmd on the next fetch.
+	fields := map[string]string{"remote": cfg.Remote, "base_branch": cfg.BaseBranch}
+	if cfg.BranchPrefix != nil {
+		fields["branch_prefix"] = *cfg.BranchPrefix
+	}
+	if cfg.WorktreePrefix != nil {
+		fields["worktree_prefix"] = *cfg.WorktreePrefix
+	}
+	for name, v := range fields {
+		if strings.HasPrefix(v, "-") {
+			return nil, fmt.Errorf("config: %s %q can't start with \"-\"", name, v)
+		}
 	}
 
 	return cfg, nil

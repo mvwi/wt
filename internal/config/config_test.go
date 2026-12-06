@@ -311,3 +311,23 @@ func TestLoadLocalBase(t *testing.T) {
 		t.Error(".wt.toml local_base = false did not turn it off")
 	}
 }
+
+// A repo's .wt.toml must not slip options into git: remote = "--upload-pack=cmd"
+// would run cmd on the next fetch.
+func TestLoadRejectsOptionLikeValues(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, line := range []string{
+		`remote = "--upload-pack=touch pwned;"`,
+		`base_branch = "-x"`,
+		`branch_prefix = "--force"`,
+		`worktree_prefix = "-c"`,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".wt.toml"), []byte(line+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(dir, "repo"); err == nil {
+			t.Errorf("Load accepted %s", line)
+		}
+	}
+}

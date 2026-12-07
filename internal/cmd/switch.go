@@ -118,6 +118,10 @@ func switchInteractive(ctx *cmdContext, worktrees []git.Worktree, cwd string) er
 	if jsonOut != nil {
 		return fmt.Errorf("no worktree name given, and --output json never opens the picker\n   Run wt switch <name> --output json")
 	}
+	if !isatty.IsTerminal(os.Stdin.Fd()) {
+		// fzf would wait for keys that never come.
+		return fmt.Errorf("no worktree name given, and there is no terminal for the picker\n   Run wt switch <name>")
+	}
 	if _, err := exec.LookPath("fzf"); err != nil {
 		return fmt.Errorf("no worktree name given, and fzf isn't installed for the picker\n   Run wt switch <name>, or install fzf (brew install fzf)")
 	}

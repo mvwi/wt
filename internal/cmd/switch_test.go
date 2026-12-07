@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -92,5 +94,29 @@ func TestValidateName(t *testing.T) {
 		if err := validateName(ctx, tt.name); (err == nil) != tt.ok {
 			t.Errorf("validateName(%q) = %v, want ok=%v", tt.name, err, tt.ok)
 		}
+	}
+}
+
+// With no name and no terminal there is nobody to drive the picker: switch
+// must fail at once, not start fzf and wait.
+func TestSwitchNoNameNoTerminalErrors(t *testing.T) {
+	main, _ := guardRepo(t)
+	bin := t.TempDir()
+	// A stand-in fzf that picks the main worktree, so an unfixed switch returns nil.
+	fzf := "#!/bin/sh\nprintf '  x|main|%s\\n' \"$PICK\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "fzf"), []byte(fzf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PICK", main)
+	t.Setenv("WT_CD_FILE", filepath.Join(t.TempDir(), "cd"))
+
+	ctx, err := newContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// go test's stdin is not a terminal.
+	if err := switchInteractive(ctx, []git.Worktree{{Path: main, Branch: "main"}}, main); err == nil {
+		t.Fatal("switch with no name and no terminal = nil, want an error")
 	}
 }

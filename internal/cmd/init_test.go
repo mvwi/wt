@@ -310,3 +310,29 @@ func TestInitDoesNotWriteThroughSymlink(t *testing.T) {
 		t.Errorf("init wrote through the symlink to %s", outside)
 	}
 }
+
+// Symlinks inside a copied directory stay symlinks, and the copy goes on.
+func TestCopyDirRecursiveKeepsSymlinks(t *testing.T) {
+	src, dst := filepath.Join(t.TempDir(), "src"), filepath.Join(t.TempDir(), "dst")
+	mkdir(t, src, "real")
+	writeFile(t, filepath.Join(src, "a"), "a")
+	writeFile(t, filepath.Join(src, "zz"), "z")
+	links := map[string]string{"dirlink": "real", "filelink": "a"}
+	for link, to := range links {
+		if err := os.Symlink(to, filepath.Join(src, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := copyDirRecursive(src, dst); err != nil {
+		t.Fatalf("copyDirRecursive: %v", err)
+	}
+	for link, to := range links {
+		if got, err := os.Readlink(filepath.Join(dst, link)); err != nil || got != to {
+			t.Errorf("%s = link to %q (%v), want link to %q", link, got, err, to)
+		}
+	}
+	if !fileExists(filepath.Join(dst, "zz")) {
+		t.Error("files after a symlink were not copied")
+	}
+}

@@ -318,7 +318,8 @@ func envKey(line string) string {
 	return strings.TrimSpace(k)
 }
 
-// copyDirRecursive copies a directory tree from src to dst, preserving permissions.
+// copyDirRecursive copies a directory tree from src to dst, preserving
+// permissions. Symlinks inside it are copied as symlinks.
 func copyDirRecursive(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -337,6 +338,14 @@ func copyDirRecursive(src, dst string) error {
 				return err
 			}
 			return os.MkdirAll(target, info.Mode())
+		}
+
+		if d.Type()&fs.ModeSymlink != 0 {
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
 		}
 
 		data, err := os.ReadFile(path)

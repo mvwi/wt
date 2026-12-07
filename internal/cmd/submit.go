@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/mvwi/wt/internal/git"
@@ -52,17 +53,11 @@ func runSubmit(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	branch, err := git.CurrentBranch()
+	// BranchIn, not CurrentBranch: mid-rebase (--continue) the branch to push
+	// is the one being rebased, and a detached HEAD has none.
+	branch, err := git.BranchIn("")
 	if err != nil {
 		return fmt.Errorf("not in a git repository or detached HEAD\n   Run this from inside a worktree")
-	}
-
-	// Git detaches HEAD while a rebase is paused, so --continue takes the
-	// branch from the rebase: that is the one to push once it finishes.
-	if submitContinueFlag {
-		if inProgress, rebasing := git.RebaseStateIn(""); inProgress && rebasing != "" {
-			branch = rebasing
-		}
 	}
 
 	if ctx.isBaseBranch(branch) {
@@ -80,6 +75,9 @@ func runSubmit(cmd *cobra.Command, args []string) error {
 		continueRebase: submitContinueFlag,
 		abort:          submitAbortFlag,
 	}); err != nil {
+		if errors.Is(err, errRebaseDeclined) {
+			return nil // "Cancelled" is already printed; nothing was rebased, so nothing is pushed
+		}
 		return err
 	}
 

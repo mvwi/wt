@@ -45,7 +45,7 @@ func runOpen(cmd *cobra.Command, args []string) error {
 
 	if len(args) == 0 {
 		// Current branch
-		branch, err = git.CurrentBranch()
+		branch, err = git.BranchIn("")
 		if err != nil {
 			return fmt.Errorf("not in a git repository or detached HEAD\n   Run this from inside a worktree")
 		}
@@ -62,7 +62,7 @@ func runOpen(cmd *cobra.Command, args []string) error {
 		if target == "" {
 			return fmt.Errorf("worktree not found: %s\n   Run wt list to see available worktrees", args[0])
 		}
-		branch, err = git.CurrentBranchIn(target)
+		branch, err = git.BranchIn(target)
 		if err != nil {
 			return fmt.Errorf("could not determine branch for worktree: %s", args[0])
 		}

@@ -94,13 +94,13 @@ func runWatch(cmd *cobra.Command, args []string) error {
 			// No such worktree: take the argument as a branch name.
 			ref = args[0]
 			if target != "" {
-				if ref, err = git.CurrentBranchIn(target); err != nil {
+				if ref, err = git.BranchIn(target); err != nil {
 					return fmt.Errorf("could not determine branch for worktree: %s", args[0])
 				}
 			}
 		}
 	} else {
-		branch, err := git.CurrentBranch()
+		branch, err := git.BranchIn("")
 		if err != nil {
 			return fmt.Errorf("not in a git repository or detached HEAD\n   Run this from inside a worktree")
 		}

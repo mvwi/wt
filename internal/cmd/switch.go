@@ -205,7 +205,7 @@ func finishSwitch(ctx *cmdContext, cwd, target string) error {
 		return nil
 	}
 
-	branch, _ := git.CurrentBranchIn(target)
+	branch, _ := git.BranchIn(target) // "" for a detached HEAD, not "HEAD"
 	var cta []string
 	if !ctx.isBaseBranch(branch) {
 		cta = []string{"wt init"}

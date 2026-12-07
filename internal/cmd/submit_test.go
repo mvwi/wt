@@ -158,3 +158,19 @@ func TestSubmitKeepsFetchedRemoteCommits(t *testing.T) {
 		t.Errorf("remote me/feat = %s, want %s", got, want)
 	}
 }
+
+// A detached HEAD has no branch to push. Submit must stop before the rebase
+// moves commits that no branch holds.
+func TestSubmitRefusesDetachedHead(t *testing.T) {
+	main, feat, _, run := submitRepo(t)
+	commitFile(t, run, main, "m.txt", "main\n")
+	run(main, "push", "-q", "origin", "main")
+	run(feat, "checkout", "-q", "--detach")
+	before := revParse(t, feat, "HEAD")
+	if err := runSubmit(submitCmd, nil); err == nil {
+		t.Error("submit on a detached HEAD returned nil, want an error")
+	}
+	if got := revParse(t, feat, "HEAD"); got != before {
+		t.Errorf("submit rebased a detached HEAD: %s, was %s", got, before)
+	}
+}

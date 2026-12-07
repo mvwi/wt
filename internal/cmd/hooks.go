@@ -65,7 +65,7 @@ func runHooks(event string, cmds []string, dir string, env []string, quiet bool)
 // worktreeVars returns the values exposed to hooks, init commands and [init]
 // env templates. "index" and "port" are missing if no index could be assigned.
 func worktreeVars(ctx *cmdContext, path string) map[string]string {
-	branch, _ := git.CurrentBranchIn(path)
+	branch, _ := git.BranchIn(path)
 	v := map[string]string{
 		"name":   ctx.shortName(path),
 		"path":   path,

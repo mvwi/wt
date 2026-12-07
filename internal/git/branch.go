@@ -2,6 +2,7 @@ package git
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,21 @@ func CurrentBranch() (string, error) {
 // CurrentBranchIn returns the current branch for a specific worktree.
 func CurrentBranchIn(dir string) (string, error) {
 	return RunIn(dir, "rev-parse", "--abbrev-ref", "HEAD")
+}
+
+// BranchIn returns the branch the worktree at dir is on ("" for the current
+// one). Git detaches HEAD for the length of a rebase, so mid-rebase this is
+// the branch being rebased. A HEAD detached on purpose is an error: commands
+// that push, rename or look up a PR have no branch to act on.
+func BranchIn(dir string) (string, error) {
+	branch, err := CurrentBranchIn(dir)
+	if err != nil || branch != "HEAD" {
+		return branch, err
+	}
+	if _, rebasing := RebaseStateIn(dir); rebasing != "" {
+		return rebasing, nil
+	}
+	return "", errors.New("HEAD is detached")
 }
 
 // BranchExists checks if a local branch exists.

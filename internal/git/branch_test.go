@@ -194,3 +194,21 @@ func TestRebaseStateIn(t *testing.T) {
 		t.Errorf("detached rebase: got %v %q, want true and no branch", in, branch)
 	}
 }
+
+func TestBranchIn(t *testing.T) {
+	dir := t.TempDir()
+	conflictedRebase(t, dir)
+	if b, err := BranchIn(dir); err != nil || b != "feat" {
+		t.Errorf("mid-rebase: got %q, %v; want the branch being rebased", b, err)
+	}
+	RebaseAbortIn(dir)
+	if b, err := BranchIn(dir); err != nil || b != "feat" {
+		t.Errorf("on a branch: got %q, %v", b, err)
+	}
+	if _, err := RunIn(dir, "checkout", "-q", "--detach"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := BranchIn(dir); err == nil {
+		t.Errorf("detached HEAD: got %q and no error", b)
+	}
+}

@@ -126,7 +126,9 @@ func runPrune(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	git.PruneWorktrees()
+	if !pruneDryRun {
+		git.PruneWorktrees()
+	}
 
 	spin.Stop()
 

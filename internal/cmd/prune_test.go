@@ -99,3 +99,40 @@ func TestPruneFailsWhenARemovalFails(t *testing.T) {
 		t.Errorf("after prune: locked worktree there = %v, other there = %v; want true, false", isDir(a), isDir(b))
 	}
 }
+
+// --dry-run changes nothing, git's worktree records included.
+func TestPruneDryRunLeavesWorktreeRecords(t *testing.T) {
+	main, _, landed := pruneRepo(t)
+	a := landed("a")
+	if err := os.RemoveAll(a); err != nil { // deleted by hand: git still lists it
+		t.Fatal(err)
+	}
+	listed := func() bool {
+		wts, err := git.ListWorktrees()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, wt := range wts {
+			if wt.Path == a {
+				return true
+			}
+		}
+		return false
+	}
+
+	pruneDryRun = true
+	if err := runPrune(pruneCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !listed() {
+		t.Error("prune --dry-run dropped a worktree record")
+	}
+
+	pruneDryRun = false
+	if err := runPrune(pruneCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if listed() {
+		t.Errorf("prune left the record of a deleted worktree in %s", main)
+	}
+}

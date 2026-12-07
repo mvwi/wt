@@ -506,10 +506,10 @@ func parseRebaseState() (stash, preRef string) {
 // git can't put it back the stash stays, and the error (already printed)
 // makes the command exit non-zero.
 func restoreStash(stash string) error {
-	switch {
-	case stash == "":
+	switch stash {
+	case "":
 		return nil
-	case stash == legacyStash:
+	case legacyStash:
 		ui.Warn("An older wt stashed your changes before this rebase. Find them in `git stash list` as \"wt rebase: auto-stash\".")
 		return nil
 	}

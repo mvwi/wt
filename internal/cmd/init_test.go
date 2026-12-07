@@ -336,3 +336,23 @@ func TestCopyDirRecursiveKeepsSymlinks(t *testing.T) {
 		t.Error("files after a symlink were not copied")
 	}
 }
+
+// A checkout nested in a copied directory (.claude/worktrees/<agent>) is left
+// out: its .git file would make the copy a second working dir of that worktree.
+func TestCopyDirRecursiveSkipsCheckouts(t *testing.T) {
+	src, dst := filepath.Join(t.TempDir(), "src"), filepath.Join(t.TempDir(), "dst")
+	mkdir(t, src, "worktrees", "agent")
+	writeFile(t, filepath.Join(src, "settings.json"), "{}")
+	writeFile(t, filepath.Join(src, "worktrees", "agent", ".git"), "gitdir: /somewhere")
+	writeFile(t, filepath.Join(src, "worktrees", "agent", "code"), "x")
+
+	if err := copyDirRecursive(src, dst); err != nil {
+		t.Fatalf("copyDirRecursive: %v", err)
+	}
+	if !fileExists(filepath.Join(dst, "settings.json")) {
+		t.Error("settings.json was not copied")
+	}
+	if fileExists(filepath.Join(dst, "worktrees", "agent")) {
+		t.Error("a nested checkout was copied")
+	}
+}

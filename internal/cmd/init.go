@@ -319,7 +319,8 @@ func envKey(line string) string {
 }
 
 // copyDirRecursive copies a directory tree from src to dst, preserving
-// permissions. Symlinks inside it are copied as symlinks.
+// permissions. Symlinks inside it are copied as symlinks; nested checkouts
+// are left out.
 func copyDirRecursive(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -333,6 +334,11 @@ func copyDirRecursive(src, dst string) error {
 		target := filepath.Join(dst, rel)
 
 		if d.IsDir() {
+			// A nested checkout (.claude/worktrees/<agent>) is not config, and
+			// its .git file would make the copy a second working dir of it.
+			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil && path != src {
+				return fs.SkipDir
+			}
 			info, err := d.Info()
 			if err != nil {
 				return err

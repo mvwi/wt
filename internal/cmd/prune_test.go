@@ -85,3 +85,17 @@ func TestPruneKeepsWorktreeGitCannotRead(t *testing.T) {
 		t.Error("prune removed a worktree whose state it could not read")
 	}
 }
+
+// A removal that fails must fail the command; the rest of the batch still runs.
+func TestPruneFailsWhenARemovalFails(t *testing.T) {
+	main, run, landed := pruneRepo(t)
+	a, b := landed("a"), landed("b")
+	run(main, "worktree", "lock", a)
+
+	if err := runPrune(pruneCmd, nil); err == nil {
+		t.Error("prune returned nil though a worktree could not be removed")
+	}
+	if !isDir(a) || isDir(b) {
+		t.Errorf("after prune: locked worktree there = %v, other there = %v; want true, false", isDir(a), isDir(b))
+	}
+}

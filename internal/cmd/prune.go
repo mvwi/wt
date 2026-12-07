@@ -199,9 +199,15 @@ func runPrune(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println()
-	ui.Success("Removed %d worktree(s)", removedCount)
+	failed := len(toRemove) - removedCount
+	if failed == 0 {
+		ui.Success("Removed %d worktree(s)", removedCount)
+	}
 	printSkippedDirty(skippedDirty)
 	ui.PrintCTA("wt list")
+	if failed > 0 {
+		return fmt.Errorf("removed %d worktree(s), %d could not be removed", removedCount, failed)
+	}
 	return nil
 }
 

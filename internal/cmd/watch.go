@@ -383,8 +383,10 @@ func buildSpinnerMessage(ws *github.WatchStatus) string {
 func printWatchVerdict(ws *github.WatchStatus) {
 	cs := ws.GetCISummary()
 
-	// Terminal bell
-	fmt.Print("\a")
+	// Terminal bell: for a person at a terminal, not for a pipe or a log.
+	if ui.IsTTY() {
+		fmt.Print("\a")
+	}
 
 	// Draft PRs: show all concurrent issues so the user sees everything to fix
 	if ws.MergeStateStatus == "DRAFT" {

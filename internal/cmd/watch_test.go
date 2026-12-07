@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -25,5 +27,26 @@ func TestBuildSpinnerMessage(t *testing.T) {
 				t.Errorf("got %q, want it to contain %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// The verdict rings the terminal bell. A pipe or a log must not get the BEL byte.
+func TestWatchVerdictNoBellInPipe(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = f
+	printWatchVerdict(&github.WatchStatus{State: "MERGED"})
+	os.Stdout = old
+	_ = f.Close()
+
+	out, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "\a") {
+		t.Errorf("verdict wrote a bell to a file: %q", out)
 	}
 }

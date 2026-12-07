@@ -366,3 +366,31 @@ func TestCloseKeepsWorkThatArrivesLate(t *testing.T) {
 		t.Error("want the worktree gone and the branch with the late commit kept")
 	}
 }
+
+// Closing by name the worktree you stand in, reached through a symlink, must
+// still send the shell to the main worktree: the directory is gone.
+func TestCloseCdHintThroughSymlink(t *testing.T) {
+	main, run := guardRepo(t)
+	oldYes := ui.YesFlag
+	ui.YesFlag = true
+	t.Cleanup(func() { ui.YesFlag = oldYes })
+
+	path := filepath.Join(filepath.Dir(main), "wt-repo", "a")
+	run(main, "worktree", "add", "-q", "-b", "me/a", path, "origin/main")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Dir(main), link); err != nil {
+		t.Fatal(err)
+	}
+	cdFile := filepath.Join(t.TempDir(), "cd")
+	t.Setenv("WT_CD_FILE", cdFile)
+	// os.Getwd trusts $PWD when it names the current directory.
+	t.Chdir(path)
+	t.Setenv("PWD", filepath.Join(link, "wt-repo", "a"))
+
+	if err := runClose(closeCmd, []string{"a"}); err != nil {
+		t.Fatalf("close = %v, want nil", err)
+	}
+	if got, _ := os.ReadFile(cdFile); string(got) != main {
+		t.Errorf("cd hint = %q, want %q", got, main)
+	}
+}

@@ -1,0 +1,37 @@
+since we recently added tui graphics, should we update the little loading animation we have too?
+
+---
+
+add the wave to the dashboard's loading message
+
+---
+
+anything perf-wise we can do for worktrees with a ton of commits? thousands out of date, for instance
+
+---
+
+reconsider this context now that we're on fable
+
+---
+
+yes, fix the ticker and build both
+
+---
+
+pick something random and do an audit of it
+
+---
+
+is thre a reason for that design choice we might be missing?
+
+---
+
+which is the better solution?
+
+---
+
+ok
+
+---
+
+lets release it

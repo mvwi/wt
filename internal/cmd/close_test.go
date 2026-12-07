@@ -283,3 +283,37 @@ func TestCloseRefusesWhatItCannotCheck(t *testing.T) {
 		t.Error("worktree is still there after --force")
 	}
 }
+
+// close names the branch under rebase, not "HEAD", keeps it, and reports a
+// detached worktree as having no branch.
+func TestCloseNamesTheBranch(t *testing.T) {
+	main, run := guardRepo(t)
+	path := midRebase(t, main, run)
+	detached := filepath.Join(filepath.Dir(main), "wt-repo", "d")
+	run(main, "worktree", "add", "-q", "--detach", detached, "origin/main")
+
+	closeForceFlag = true // the stopped rebase leaves conflicts in the tree
+	t.Cleanup(func() { closeForceFlag = false })
+
+	for name, want := range map[string]string{"a": "Branch: me/a\n", "d": "Branch: none (detached HEAD)\n"} {
+		// Read stdout from a file: a pipe could fill up and block.
+		old := os.Stdout
+		f, err := os.Create(filepath.Join(t.TempDir(), "out"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = f
+		err = runClose(closeCmd, []string{name})
+		os.Stdout = old
+		_ = f.Close()
+		if err != nil {
+			t.Fatalf("close %s = %v, want nil", name, err)
+		}
+		if out, _ := os.ReadFile(f.Name()); !strings.Contains(string(out), want) {
+			t.Errorf("close %s printed %q, want it to hold %q", name, out, want)
+		}
+	}
+	if isDir(path) || !git.BranchExists("me/a") {
+		t.Error("want the mid-rebase worktree gone and its branch kept")
+	}
+}

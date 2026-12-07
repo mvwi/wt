@@ -104,7 +104,17 @@ func runClose(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("cannot close the main repository worktree")
 	}
 
-	targetBranch, _ = git.CurrentBranchIn(targetPath)
+	// The branch comes from the worktree list, which leaves it empty for a
+	// detached HEAD instead of calling it "HEAD". Git detaches HEAD for the
+	// length of a rebase, so ask which branch that is.
+	for _, wt := range worktrees {
+		if wt.Path == targetPath {
+			targetBranch = wt.Branch
+		}
+	}
+	if rebasing, branch := git.RebaseStateIn(targetPath); rebasing {
+		targetBranch = branch
+	}
 
 	// Safety: uncommitted changes. A status that fails is not a clean tree.
 	changes, err := git.StatusPorcelainIn(targetPath)
@@ -151,7 +161,11 @@ func runClose(cmd *cobra.Command, args []string) error {
 
 	warnRepoHooks(ctx)
 	fmt.Printf("Closing worktree: %s\n", targetPath)
-	fmt.Printf("Branch: %s\n", targetBranch)
+	if targetBranch == "" {
+		fmt.Println("Branch: none (detached HEAD)")
+	} else {
+		fmt.Printf("Branch: %s\n", targetBranch)
+	}
 	fmt.Println()
 
 	// Check if we need to cd out before removal
@@ -173,7 +187,7 @@ func runClose(cmd *cobra.Command, args []string) error {
 	if branchDeleted {
 		ui.Success("Deleted local branch: %s", targetBranch)
 	}
-	branchKept := !branchDeleted && git.BranchExists(targetBranch)
+	branchKept := !branchDeleted && targetBranch != "" && git.BranchExists(targetBranch)
 
 	fmt.Println()
 	if branchKept {

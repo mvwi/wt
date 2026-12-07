@@ -118,7 +118,8 @@ func runInitIn(dir string, ctx *cmdContext) error {
 			steps = append(steps, initStep{"copy " + file, "skip", "not found in main worktree"})
 			continue
 		}
-		if fileExists(dst) {
+		// Lstat: a dangling symlink is there too, and a copy would write through it.
+		if _, err := os.Lstat(dst); err == nil {
 			steps = append(steps, initStep{"copy " + file, "skip", "already exists"})
 			continue
 		}

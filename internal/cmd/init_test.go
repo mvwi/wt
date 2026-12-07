@@ -293,3 +293,20 @@ func TestInitFromSubdirectory(t *testing.T) {
 		t.Error(".env was copied into the subdirectory")
 	}
 }
+
+// A dangling symlink where a copied file should go counts as "already
+// exists": copying through it would write outside the worktree.
+func TestInitDoesNotWriteThroughSymlink(t *testing.T) {
+	ctx, wt := initRepo(t)
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.Symlink(outside, filepath.Join(wt, ".env")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runInitIn(wt, ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(outside) {
+		t.Errorf("init wrote through the symlink to %s", outside)
+	}
+}

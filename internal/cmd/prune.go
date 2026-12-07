@@ -109,11 +109,7 @@ func runPrune(cmd *cobra.Command, args []string) error {
 		if reasons[wt.Branch] == "" {
 			return
 		}
-		if git.HasChangesIn(wt.Path) {
-			holds[i] = "has uncommitted changes"
-		} else if n := git.UnsavedCountIn(wt.Path, ctx.baseRef()); n > 0 {
-			holds[i] = fmt.Sprintf("has %d %s commit(s)", n, ctx.unsavedLabel())
-		}
+		holds[i] = pruneHold(ctx, wt.Path)
 	})
 
 	var stale []staleWorktree
@@ -207,6 +203,26 @@ func runPrune(cmd *cobra.Command, args []string) error {
 	printSkippedDirty(skippedDirty)
 	ui.PrintCTA("wt list")
 	return nil
+}
+
+// pruneHold says why a stale worktree must stay: it holds work that exists
+// nowhere else, or git could not say. HasChangesIn and UnsavedCountIn read a
+// git error as "nothing there", which here would mean "safe to delete".
+func pruneHold(ctx *cmdContext, path string) string {
+	changes, err := git.StatusPorcelainIn(path)
+	if err == nil {
+		_, err = git.RevParseHeadIn(path)
+	}
+	switch {
+	case err != nil:
+		return "git could not read it"
+	case len(changes) > 0:
+		return "has uncommitted changes"
+	}
+	if n := git.UnsavedCountIn(path, ctx.baseRef()); n > 0 {
+		return fmt.Sprintf("has %d %s commit(s)", n, ctx.unsavedLabel())
+	}
+	return ""
 }
 
 // prReasons maps each branch with a merged or closed PR, and no open one, to a

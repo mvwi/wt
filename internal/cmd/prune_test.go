@@ -60,3 +60,28 @@ func TestPruneKeepsCurrentWorktreeThroughSymlink(t *testing.T) {
 		t.Error("prune kept a stale worktree that is not the current one")
 	}
 }
+
+// A worktree git cannot read is not a clean one: prune must keep it. Here the
+// index is broken, so `git status` fails while an edit sits uncommitted.
+func TestPruneKeepsWorktreeGitCannotRead(t *testing.T) {
+	_, run, landed := pruneRepo(t)
+	a := landed("a")
+	if err := os.WriteFile(filepath.Join(a, "work.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitDir, err := git.RunIn(a, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(a, "add", "work.txt")
+	if err := os.WriteFile(filepath.Join(gitDir, "index"), []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runPrune(pruneCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !fileExists(filepath.Join(a, "work.txt")) || !git.BranchExists("me/a") {
+		t.Error("prune removed a worktree whose state it could not read")
+	}
+}

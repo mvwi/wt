@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"sync"
 
@@ -50,9 +49,11 @@ func runPrune(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	cwd, err := os.Getwd()
+	// Ask git, not the OS: cwd may be a subdirectory or reached through a
+	// symlink, and neither matches the paths git lists.
+	current, err := git.TopLevel()
 	if err != nil {
-		return fmt.Errorf("cannot determine current directory: %w", err)
+		return err
 	}
 
 	worktrees, err := git.ListWorktrees()
@@ -64,7 +65,7 @@ func runPrune(cmd *cobra.Command, args []string) error {
 	var candidates []git.Worktree
 	var branches []string
 	for _, wt := range worktrees {
-		if wt.Path == ctx.MainWorktree || wt.Path == cwd || isSubpath(cwd, wt.Path) {
+		if wt.Path == ctx.MainWorktree || wt.Path == current || isSubpath(current, wt.Path) {
 			continue
 		}
 		branch := wt.Branch

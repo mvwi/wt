@@ -1,0 +1,136 @@
+package cmd
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mvwi/wt/internal/git"
+)
+
+// rebaseRepo is guardRepo plus two worktrees, a and b, branched from a commit
+// holding f.txt. The test runs inside a. advance pushes a commit to the
+// remote's main that rewrites f.txt's middle line and adds main.txt.
+func rebaseRepo(t *testing.T) (a, b string, run func(dir string, args ...string), advance func()) {
+	t.Helper()
+	main, run := guardRepo(t)
+	run(main, "config", "user.email", "t@t")
+	writeFiles(t, main, map[string]string{"f.txt": "a\nb\nc\n", "other.txt": "x\n"})
+	run(main, "add", "-A")
+	run(main, "commit", "-q", "-m", "files")
+	run(main, "push", "-q", "origin", "main")
+	a = filepath.Join(filepath.Dir(main), "wt-repo-a")
+	b = filepath.Join(filepath.Dir(main), "wt-repo-b")
+	run(main, "worktree", "add", "-q", "-b", "me/a", a, "main")
+	run(main, "worktree", "add", "-q", "-b", "me/b", b, "main")
+	advance = func() {
+		t.Helper()
+		writeFiles(t, main, map[string]string{"f.txt": "a\nMAIN\nc\n", "main.txt": "m\n"})
+		run(main, "add", "-A")
+		run(main, "commit", "-q", "-m", "main change")
+		run(main, "push", "-q", "origin", "main")
+	}
+	t.Chdir(a)
+	return a, b, run, advance
+}
+
+// pauseOnConflict commits an edit to f.txt in a that conflicts with advance,
+// leaves wip.txt uncommitted, and runs the rebase, which must stop.
+func pauseOnConflict(t *testing.T, a string, run func(dir string, args ...string), advance func()) {
+	t.Helper()
+	advance()
+	writeFiles(t, a, map[string]string{"f.txt": "a\nFEAT\nc\n"})
+	run(a, "commit", "-q", "-am", "feat")
+	writeFiles(t, a, map[string]string{"wip.txt": "mine\n"})
+	if err := runRebaseWith(rebaseOpts{}); err == nil {
+		t.Fatal("rebase over a conflict returned nil")
+	}
+	if busy, _ := git.RebaseStateIn(a); !busy {
+		t.Fatal("rebase did not pause on the conflict")
+	}
+}
+
+// stashInB leaves a stash made in worktree b on top of the shared stash list.
+func stashInB(t *testing.T, b string, run func(dir string, args ...string)) {
+	t.Helper()
+	writeFiles(t, b, map[string]string{"b-wip.txt": "theirs\n"})
+	run(b, "stash", "push", "-q", "-u", "-m", "b's own stash")
+}
+
+// The stash list is shared by all worktrees. A stash made elsewhere while the
+// rebase was paused must stay put, and wt's own must come back.
+func TestRebaseContinueRestoresItsOwnStash(t *testing.T) {
+	a, b, run, advance := rebaseRepo(t)
+	pauseOnConflict(t, a, run, advance)
+	stashInB(t, b, run)
+
+	writeFiles(t, a, map[string]string{"f.txt": "a\nMAIN\nFEAT\nc\n"})
+	run(a, "add", "f.txt")
+	if err := runRebaseWith(rebaseOpts{continueRebase: true}); err != nil {
+		t.Fatalf("rebase --continue = %v", err)
+	}
+	if got := status(t, a); got != "?? wip.txt" {
+		t.Fatalf("status after --continue = %q, want only wip.txt back", got)
+	}
+	if out, _ := git.RunIn(a, "stash", "list"); stashCount(t, a) != 1 || !strings.Contains(out, "b's own stash") {
+		t.Fatalf("stash list = %q, want only b's stash left", out)
+	}
+}
+
+func TestRebaseAbortRestoresItsOwnStash(t *testing.T) {
+	a, b, run, advance := rebaseRepo(t)
+	pauseOnConflict(t, a, run, advance)
+	stashInB(t, b, run)
+
+	if err := runRebaseWith(rebaseOpts{abort: true}); err != nil {
+		t.Fatalf("rebase --abort = %v", err)
+	}
+	if got := status(t, a); got != "?? wip.txt" {
+		t.Fatalf("status after --abort = %q, want only wip.txt back", got)
+	}
+	if stashCount(t, a) != 1 {
+		t.Fatal("--abort did not leave exactly b's stash")
+	}
+}
+
+// The user ended the rebase and popped the stash by hand; the state file is
+// stale. --abort must not pop whatever is on top now.
+func TestRebaseAbortWithStaleStateTouchesNoStash(t *testing.T) {
+	a, b, run, advance := rebaseRepo(t)
+	pauseOnConflict(t, a, run, advance)
+	run(a, "rebase", "--abort")
+	run(a, "stash", "pop", "-q")
+	stashInB(t, b, run)
+
+	if err := runRebaseWith(rebaseOpts{abort: true}); err != nil {
+		t.Fatalf("rebase --abort = %v", err)
+	}
+	if got := status(t, a); got != "?? wip.txt" {
+		t.Fatalf("status = %q, want only wip.txt", got)
+	}
+	if stashCount(t, a) != 1 {
+		t.Fatal("--abort took b's stash")
+	}
+}
+
+// A state file from an older wt says only "stashed": wt can't tell which
+// stash that was, so it must not pop one.
+func TestRebaseAbortWithOldStateFileTouchesNoStash(t *testing.T) {
+	a, b, run, advance := rebaseRepo(t)
+	pauseOnConflict(t, a, run, advance)
+	_, preRef := parseRebaseState()
+	if err := git.SaveStateFile(stateFileName, "stashed:"+preRef); err != nil {
+		t.Fatal(err)
+	}
+	stashInB(t, b, run)
+
+	if err := runRebaseWith(rebaseOpts{abort: true}); err != nil {
+		t.Fatalf("rebase --abort = %v", err)
+	}
+	if got := status(t, a); got != "" {
+		t.Fatalf("status = %q, want a clean tree", got)
+	}
+	if stashCount(t, a) != 2 {
+		t.Fatal("--abort popped a stash it could not identify")
+	}
+}

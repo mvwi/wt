@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -101,25 +102,25 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 	fmt.Printf("Syncing branch: %s\n\n", branch)
 
 	// Stash uncommitted changes
-	didStash := false
+	stash := ""
 	if git.HasChanges() {
 		fmt.Println("Stashing uncommitted changes…")
-		if err := git.StashPush("wt rebase: auto-stash"); err != nil {
+		var err error
+		if stash, err = git.StashPush("wt rebase: auto-stash"); err != nil {
 			return fmt.Errorf("failed to stash changes: %w", err)
 		}
-		didStash = true
 	}
 
-	// Save state for --continue (format: "stash_state:pre_ref")
+	// Save state for --continue (format: "stash_commit:pre_ref", "no" for no stash)
 	stashState := "no"
-	if didStash {
-		stashState = "stashed"
+	if stash != "" {
+		stashState = stash
 	}
 	_ = git.SaveStateFile(stateFileName, stashState+":"+preRef)
 
 	// Fetch base branch
 	if err := ctx.fetchBase(true); err != nil {
-		restoreStash(didStash)
+		restoreStash(stash)
 		git.RemoveStateFile(stateFileName)
 		return fmt.Errorf("failed to fetch from remote: %w", err)
 	}
@@ -127,7 +128,7 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 	// Check if up to date
 	ab, err := git.GetAheadBehind(ctx.baseRef())
 	if err == nil && ab.Behind == 0 {
-		restoreStash(didStash)
+		restoreStash(stash)
 		git.RemoveStateFile(stateFileName)
 		ui.Success("Already up to date with %s", ctx.Config.BaseBranch)
 		return nil
@@ -143,7 +144,7 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 		}
 		fmt.Println()
 		if !ui.Confirm("Conflicts are possible. Continue?", true) {
-			restoreStash(didStash)
+			restoreStash(stash)
 			git.RemoveStateFile(stateFileName)
 			fmt.Println("Cancelled")
 			return nil
@@ -158,7 +159,7 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 		fmt.Println()
 		ui.Warn("Rebase paused due to conflicts")
 		fmt.Println()
-		if didStash {
+		if stash != "" {
 			fmt.Println("Your uncommitted changes are stashed and will be restored")
 			fmt.Println("after --continue or --abort.")
 			fmt.Println()
@@ -173,7 +174,7 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 		return errSilent // exit 1 so scripts don't read a paused rebase as success
 	}
 
-	restoreStash(didStash)
+	restoreStash(stash)
 	git.RemoveStateFile(stateFileName)
 	autoInstallIfNeeded(ctx, preRef)
 	fmt.Println()
@@ -186,7 +187,7 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 
 	fmt.Printf("Syncing %s (fast-forward only)...\n\n", branch)
 
-	didStash := false
+	stash := ""
 	if git.HasChanges() {
 		short, _ := git.StatusShort()
 		ui.Warn("You have uncommitted changes:")
@@ -198,10 +199,10 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 		}
 		fmt.Println()
 		fmt.Println("Stashing changes…")
-		if err := git.StashPush("wt rebase: auto-stash on " + branch); err != nil {
+		var err error
+		if stash, err = git.StashPush("wt rebase: auto-stash on " + branch); err != nil {
 			return fmt.Errorf("failed to stash: %w", err)
 		}
-		didStash = true
 		fmt.Println()
 	}
 
@@ -209,7 +210,7 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 	spin := ui.NewSpinner(fmt.Sprintf("Fetching %s/%s", ctx.Config.Remote, branch))
 	if err := git.Fetch(ctx.Config.Remote, branch); err != nil {
 		spin.Stop()
-		restoreStash(didStash)
+		restoreStash(stash)
 		return fmt.Errorf("failed to fetch from remote: %w", err)
 	}
 
@@ -218,7 +219,7 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 	remoteRef := ctx.Config.Remote + "/" + branch
 	ab, _ := git.GetAheadBehind(remoteRef)
 	if ab.Behind == 0 {
-		restoreStash(didStash)
+		restoreStash(stash)
 		if ctx.Config.IsLocalBase() && ab.Ahead > 0 {
 			ui.Success("Nothing to pull; %s has %d unpushed commit(s)", branch, ab.Ahead)
 			return nil
@@ -229,11 +230,11 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 
 	fmt.Printf("Fast-forwarding (%d commit(s) behind)...\n", ab.Behind)
 	if _, err := git.MergeFF(remoteRef); err != nil {
-		restoreStash(didStash)
+		restoreStash(stash)
 		return fmt.Errorf("cannot fast-forward %s: %w", branch, err)
 	}
 
-	restoreStash(didStash)
+	restoreStash(stash)
 	autoInstallIfNeeded(ctx, preRef)
 	fmt.Println()
 	ui.Success("%s synced!", branch)
@@ -245,14 +246,14 @@ func rebaseContinue(ctx *cmdContext) error {
 		return fmt.Errorf("no rebase in progress\n   Start one with: wt rebase")
 	}
 
-	didStash, preRef := parseRebaseState()
+	stash, preRef := parseRebaseState()
 
 	inProgress, _ := git.IsRebaseInProgress()
 	if !inProgress {
-		// The rebase ended outside wt (e.g. plain `git rebase --continue`).
-		// Don't pop a stash this old: the stack may have changed since.
+		// The rebase ended outside wt (e.g. plain `git rebase --continue`),
+		// and the tree may have moved on since: leave the stash alone.
 		git.RemoveStateFile(stateFileName)
-		if didStash {
+		if stash != "" {
 			ui.Warn("wt stashed your changes before that rebase. Check `git stash list` for \"wt rebase: auto-stash\".")
 		}
 		return fmt.Errorf("no rebase in progress\n   Start one with: wt rebase")
@@ -265,7 +266,7 @@ func rebaseContinue(ctx *cmdContext) error {
 		fmt.Printf("  %s\n", ui.Cyan("wt rebase --continue"))
 		return errSilent
 	}
-	restoreStash(didStash)
+	restoreStash(stash)
 	git.RemoveStateFile(stateFileName)
 
 	if preRef != "" {
@@ -292,8 +293,8 @@ func rebaseAbort() error {
 	}
 
 	if hasState {
-		didStash, _ := parseRebaseState()
-		restoreStash(didStash)
+		stash, _ := parseRebaseState()
+		restoreStash(stash)
 		git.RemoveStateFile(stateFileName)
 	}
 
@@ -422,25 +423,37 @@ func rebaseAll(ctx *cmdContext) error {
 	return nil
 }
 
-// parseRebaseState reads the state file and returns whether changes were stashed
-// and the pre-rebase HEAD ref. Format: "stash_state:pre_ref" (e.g., "stashed:abc123").
-// Backwards-compatible with old format that had no colon.
-func parseRebaseState() (didStash bool, preRef string) {
+// legacyStash stands in for the stash commit in a state file written by an
+// older wt, which recorded only that it had stashed.
+const legacyStash = "stashed"
+
+// parseRebaseState reads the state file and returns the commit of the stash
+// wt made ("" for none, legacyStash when an older wt wrote the file) and the
+// pre-rebase HEAD. Format: "stash_commit:pre_ref", "no" for no stash.
+func parseRebaseState() (stash, preRef string) {
 	state, _ := git.ReadStateFile(stateFileName)
-	parts := strings.SplitN(state, ":", 2)
-	didStash = parts[0] == "stashed"
-	if len(parts) == 2 {
-		preRef = parts[1]
+	stash, preRef, _ = strings.Cut(strings.TrimSpace(state), ":")
+	if stash == "no" {
+		stash = ""
 	}
 	return
 }
 
-func restoreStash(didStash bool) {
-	if didStash {
-		fmt.Println("Restoring stashed changes…")
-		if err := git.StashPop(); err != nil {
-			ui.Warn("Failed to restore stash — run 'git stash pop' manually")
-		}
+// restoreStash puts back the stash wt made, by commit: the stash list is
+// shared by every worktree, so the newest entry may be someone else's.
+func restoreStash(stash string) {
+	switch {
+	case stash == "":
+		return
+	case stash == legacyStash:
+		ui.Warn("An older wt stashed your changes before this rebase. Find them in `git stash list` as \"wt rebase: auto-stash\".")
+		return
+	}
+	fmt.Println("Restoring stashed changes…")
+	if err := git.StashRestore(stash); errors.Is(err, git.ErrStashGone) {
+		ui.Warn("The stash wt made (%.7s) is gone from the stash list: nothing to restore", stash)
+	} else if err != nil {
+		ui.Warn("Failed to restore your stashed changes: %v\n   They are still in the stash. Restore them with: git stash apply %.7s", err, stash)
 	}
 }
 

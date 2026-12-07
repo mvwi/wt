@@ -127,7 +127,12 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 
 	// Check if up to date
 	ab, err := git.GetAheadBehind(ctx.baseRef())
-	if err == nil && ab.Behind == 0 {
+	if err != nil {
+		git.RemoveStateFile(stateFileName)
+		_ = restoreStash(stash)
+		return fmt.Errorf("cannot compare with %s: %w", ctx.baseRef(), err)
+	}
+	if ab.Behind == 0 {
 		git.RemoveStateFile(stateFileName)
 		if err := restoreStash(stash); err != nil {
 			return err
@@ -160,6 +165,13 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 	fmt.Printf("Rebasing onto %s (%d commit(s) behind)...\n\n", ctx.baseRef(), ab.Behind)
 
 	if err := git.Rebase(ctx.baseRef()); err != nil {
+		// Git refused to start (a hook, a bad ref): nothing is paused, so
+		// there is nothing for --continue or --abort to pick up.
+		if busy, _ := git.IsRebaseInProgress(); !busy {
+			git.RemoveStateFile(stateFileName)
+			_ = restoreStash(stash)
+			return fmt.Errorf("rebase onto %s failed", ctx.baseRef())
+		}
 		fmt.Println()
 		ui.Warn("Rebase paused due to conflicts")
 		fmt.Println()
@@ -394,9 +406,15 @@ func rebaseAll(ctx *cmdContext) error {
 
 		preRef, _ := git.RevParseHeadIn(wt.Path)
 		if err := git.RebaseIn(wt.Path, ctx.baseRef()); err != nil {
-			git.RebaseAbortIn(wt.Path)
-			fmt.Printf("%s\n", ui.Red("✗ conflicts (aborted)"))
-			conflicted = append(conflicted, short)
+			// Abort only a rebase that stopped part-way; git may have
+			// refused to start one at all.
+			if busy, _ := git.RebaseStateIn(wt.Path); busy {
+				git.RebaseAbortIn(wt.Path)
+				fmt.Printf("%s\n", ui.Red("✗ conflicts (aborted)"))
+				conflicted = append(conflicted, short)
+			} else {
+				fmt.Printf("%s\n", ui.Red("✗ rebase failed"))
+			}
 			failed++
 		} else {
 			msg := fmt.Sprintf("✓ rebased (%s from %s)", commits(ab.Behind), ctx.Config.BaseBranch)

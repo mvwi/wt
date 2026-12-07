@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -186,5 +187,38 @@ func TestRebaseFailsWhenStashWontRestore(t *testing.T) {
 	}
 	if git.StateFileExists(stateFileName) {
 		t.Fatal("state file left behind after the rebase finished")
+	}
+}
+
+// A rebase that fails without stopping on a conflict leaves nothing to
+// --continue: the stash must come back and the state file must go.
+func TestRebaseThatCannotStartRestoresStash(t *testing.T) {
+	for name, breakIt := range map[string]func(t *testing.T, main string){
+		"base ref does not resolve": func(t *testing.T, main string) {
+			writeFiles(t, main, map[string]string{".wt.toml": "base_branch = \"nope\"\nlocal_base = true\n"})
+		},
+		"pre-rebase hook refuses": func(t *testing.T, main string) {
+			hook := filepath.Join(main, ".git", "hooks", "pre-rebase")
+			if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _, _, advance := rebaseRepo(t)
+			advance()
+			breakIt(t, filepath.Join(filepath.Dir(a), "repo"))
+			writeFiles(t, a, map[string]string{"wip.txt": "mine\n"})
+
+			if err := runRebaseWith(rebaseOpts{}); err == nil {
+				t.Fatal("rebase returned nil")
+			}
+			if got := status(t, a); got != "?? wip.txt" || stashCount(t, a) != 0 {
+				t.Fatalf("status = %q with %d stash(es), want wip.txt back and no stash", got, stashCount(t, a))
+			}
+			if git.StateFileExists(stateFileName) {
+				t.Fatal("state file left behind with no rebase under way")
+			}
+		})
 	}
 }

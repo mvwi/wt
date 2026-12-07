@@ -49,12 +49,21 @@ type rebaseOpts struct {
 	all            bool
 }
 
+// errRebaseDeclined is returned by runRebaseWith when the user said no at a
+// prompt, so nothing was rebased. `wt rebase` exits 0 on it; a caller that
+// goes on to act on the rebased branch (submit) must stop.
+var errRebaseDeclined = errors.New("rebase cancelled")
+
 func runRebase(cmd *cobra.Command, args []string) error {
-	return runRebaseWith(rebaseOpts{
+	err := runRebaseWith(rebaseOpts{
 		continueRebase: rebaseContinueFlag,
 		abort:          rebaseAbortFlag,
 		all:            rebaseAllFlag,
 	})
+	if errors.Is(err, errRebaseDeclined) {
+		return nil // "Cancelled" is already printed
+	}
+	return err
 }
 
 func runRebaseWith(opts rebaseOpts) error {
@@ -165,7 +174,7 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 				return err
 			}
 			fmt.Println("Cancelled")
-			return nil
+			return errRebaseDeclined
 		}
 		fmt.Println()
 	}
@@ -222,7 +231,7 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 		fmt.Println()
 		if !ui.Confirm("Stash changes and continue?", true) {
 			fmt.Println("Cancelled")
-			return nil
+			return errRebaseDeclined
 		}
 		fmt.Println()
 		fmt.Println("Stashing changes…")

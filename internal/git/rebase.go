@@ -56,8 +56,17 @@ func MergeFFIn(dir, ref string) error {
 // PushForceWithLease pushes branch to remote with --force-with-lease. It
 // names the branch because a bare push follows push.default, and "matching"
 // would force every branch.
-func PushForceWithLease(remote, branch string) error {
-	return RunPassthrough("push", "--force-with-lease", remote, branch)
+//
+// The lease compares the remote with the tracking ref, which any fetch moves.
+// With ifIncludes git also refuses unless the branch's reflog holds the
+// tracking ref's commit: that is, unless the remote's commits were once part
+// of this branch. Needs git 2.30; an older git fails the push.
+func PushForceWithLease(remote, branch string, ifIncludes bool) error {
+	args := []string{"push", "--force-with-lease"}
+	if ifIncludes {
+		args = append(args, "--force-if-includes")
+	}
+	return RunPassthrough(append(args, remote, branch)...)
 }
 
 // PushSetUpstream pushes and sets the upstream.

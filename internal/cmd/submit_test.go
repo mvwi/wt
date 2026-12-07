@@ -127,3 +127,34 @@ func TestSubmitRemoteBranchDeleted(t *testing.T) {
 		t.Errorf("remote me/feat = %s, want %s", got, want)
 	}
 }
+
+// A fetch moves the tracking ref, and the lease is checked against that ref.
+// So after any fetch the lease alone lets submit overwrite a teammate's
+// commits that were never in this branch. submit must refuse instead, and
+// push once the branch holds them.
+func TestSubmitKeepsFetchedRemoteCommits(t *testing.T) {
+	main, feat, remote, run := submitRepo(t)
+	mate := filepath.Join(filepath.Dir(main), "mate")
+	run(filepath.Dir(main), "clone", "-q", remote, mate)
+	run(mate, "checkout", "-q", "me/feat")
+	commitFile(t, run, mate, "mate.txt", "mate\n")
+	run(mate, "push", "-q", "origin", "me/feat")
+	theirs := revParse(t, remote, "me/feat")
+
+	run(feat, "fetch", "-q", "origin")
+	commitFile(t, run, feat, "g.txt", "feat 2\n")
+	if err := runSubmit(submitCmd, nil); err == nil {
+		t.Error("submit over a teammate's commits returned nil, want an error")
+	}
+	if got := revParse(t, remote, "me/feat"); got != theirs {
+		t.Fatalf("submit overwrote the teammate's commit: remote me/feat = %s, want %s", got, theirs)
+	}
+
+	run(feat, "rebase", "-q", "origin/me/feat")
+	if err := runSubmit(submitCmd, nil); err != nil {
+		t.Fatalf("submit with the teammate's commit in the branch: %v", err)
+	}
+	if got, want := revParse(t, remote, "me/feat"), revParse(t, feat, "HEAD"); got != want {
+		t.Errorf("remote me/feat = %s, want %s", got, want)
+	}
+}

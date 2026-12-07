@@ -106,11 +106,12 @@ func runSubmit(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Nothing to push %s %s already matches your branch\n", ui.Dash, expectedUpstream)
 	case actualUpstream == expectedUpstream:
 		fmt.Println("Pushing to remote…")
-		if err := git.PushForceWithLease(ctx.Config.Remote, branch); err != nil {
-			// Likely "stale info": the remote moved since we last fetched.
-			// After the fetch, a retry overwrites those remote commits.
+		if err := git.PushForceWithLease(ctx.Config.Remote, branch, true); err != nil {
+			// Likely "stale info": the remote branch holds commits that were
+			// never in this one, fetched or not. Past the prompt, the retry
+			// overwrites them.
 			fmt.Println()
-			ui.Warn("Push rejected %s the remote branch has commits you haven't fetched", ui.Dash)
+			ui.Warn("Push rejected %s the remote branch has commits yours never had", ui.Dash)
 			fmt.Println("  Fetching latest remote state…")
 			if fetchErr := git.Fetch(ctx.Config.Remote, branch); fetchErr != nil {
 				// The remote answers but has no such branch: it was deleted, so
@@ -132,7 +133,7 @@ func runSubmit(cmd *cobra.Command, args []string) error {
 			}
 			fmt.Println()
 			fmt.Println("Pushing to remote…")
-			if err := git.PushForceWithLease(ctx.Config.Remote, branch); err != nil {
+			if err := git.PushForceWithLease(ctx.Config.Remote, branch, false); err != nil {
 				return fmt.Errorf("failed to push to remote: %w", err)
 			}
 		}

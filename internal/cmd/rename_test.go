@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/mvwi/wt/internal/git"
+	"github.com/mvwi/wt/internal/github"
 	"github.com/mvwi/wt/internal/ui"
 )
 
@@ -176,5 +177,90 @@ func TestRenameRefusesExistingRemoteBranch(t *testing.T) {
 	}
 	if !isDir(feat) || !git.BranchExists("t/feat") {
 		t.Error("the refused rename changed something locally")
+	}
+}
+
+// remoteHook installs a pre-receive hook in the bare remote. The script reads
+// "old new ref" lines and rejects the push by exiting non-zero.
+func remoteHook(t *testing.T, root, script string) {
+	t.Helper()
+	hook := filepath.Join(root, "remote.git", "hooks", "pre-receive")
+	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// needGH skips a test of the PR steps when wt would not call gh at all.
+func needGH(t *testing.T) {
+	t.Helper()
+	if !github.IsAvailable() {
+		t.Skip("no gh on PATH when the test binary started")
+	}
+}
+
+// A rejected push leaves the remote as it was; the command must not report success.
+func TestRenameFailsWhenPushFails(t *testing.T) {
+	root, _, _ := renameRepo(t)
+	remoteHook(t, root, "exit 1")
+
+	err := runRename(renameCmd, []string{"new"})
+	if err == nil || !strings.Contains(err.Error(), "could not push") {
+		t.Fatalf("rename with a rejected push = %v, want an error", err)
+	}
+	if !git.BranchExists("t/new") || !isDir(filepath.Join(root, "wt-repo", "new")) {
+		t.Error("the local rename was rolled back")
+	}
+	if got := remoteBranches(t, root); got != "main t/feat" {
+		t.Errorf("remote branches = %q, want %q", got, "main t/feat")
+	}
+}
+
+func TestRenameFailsWhenRemoteDeleteFails(t *testing.T) {
+	root, _, _ := renameRepo(t)
+	remoteHook(t, root, `while read old new ref; do case $new in *[!0]*) ;; *) exit 1;; esac; done`)
+
+	err := runRename(renameCmd, []string{"new"})
+	if err == nil || !strings.Contains(err.Error(), "could not delete") {
+		t.Fatalf("rename with a rejected delete = %v, want an error", err)
+	}
+	if got := remoteBranches(t, root); got != "main t/feat t/new" {
+		t.Errorf("remote branches = %q, want %q", got, "main t/feat t/new")
+	}
+}
+
+// Deleting the old remote branch closes its PR. If the PR lookup failed we
+// can't recreate it, so the old branch stays.
+func TestRenameKeepsOldRemoteWhenPRLookupFails(t *testing.T) {
+	root, _, _ := renameRepo(t)
+	needGH(t)
+	t.Setenv("FAKE_GH_FAIL", "pr list")
+
+	err := runRename(renameCmd, []string{"new"})
+	if err == nil || !strings.Contains(err.Error(), "kept origin/t/feat") {
+		t.Fatalf("rename with a failed PR lookup = %v, want an error", err)
+	}
+	if got := remoteBranches(t, root); got != "main t/feat t/new" {
+		t.Errorf("remote branches = %q, want %q", got, "main t/feat t/new")
+	}
+}
+
+func TestRenameFailsWhenPRRecreateFails(t *testing.T) {
+	root, _, _ := renameRepo(t)
+	needGH(t)
+	t.Setenv("FAKE_GH_PR", "1")
+	t.Setenv("FAKE_GH_FAIL", "pr create")
+
+	err := runRename(renameCmd, []string{"new"})
+	if err == nil || !strings.Contains(err.Error(), "could not recreate PR #7") {
+		t.Fatalf("rename with a failed PR create = %v, want an error", err)
+	}
+	if got := remoteBranches(t, root); got != "main t/new" {
+		t.Errorf("remote branches = %q, want %q", got, "main t/new")
+	}
+	if log := readFile(t, filepath.Join(root, "gh.log")); !strings.Contains(log, "pr create --head t/new --base main") {
+		t.Errorf("gh calls = %q, want a pr create for t/new", log)
 	}
 }

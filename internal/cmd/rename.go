@@ -143,7 +143,10 @@ func runRename(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  Remote:    %s\n", ui.Dim("(skipped, --local)"))
 	case renameRemote:
 		fmt.Printf("  Remote:    %s → %s/%s\n", oldRemoteRef, remote, newBranch)
-		if prDetails != nil {
+		switch {
+		case prErr != nil:
+			fmt.Printf("             └─ %s stays: it may have an open PR\n", oldRemoteRef)
+		case prDetails != nil:
 			fmt.Printf("             └─ PR #%d will be recreated\n", prDetails.Number)
 		}
 	case hasRemote:
@@ -183,37 +186,34 @@ func runRename(cmd *cobra.Command, args []string) error {
 		ui.PrintCdHint(newPath)
 	}
 
-	// Step 3: Update remote branch
+	// Step 3: Update remote branch. From here the local rename stands; a
+	// failure says what is left to do and exits non-zero.
 	if renameRemote {
+		deleteOld := fmt.Sprintf("git push %s --delete %s", remote, currentBranch)
 		fmt.Println("Pushing new branch…")
-		if err := git.PushSetUpstream(ctx.Config.Remote); err != nil {
-			fmt.Println()
-			ui.Warn("Failed to push new branch")
-			fmt.Printf("   Local rename succeeded, but remote is still: %s/%s\n", ctx.Config.Remote, currentBranch)
-			fmt.Println("   To fix manually:")
-			fmt.Printf("   %s\n", ui.Cyan(fmt.Sprintf("git push -u %s HEAD && git push %s --delete %s", ctx.Config.Remote, ctx.Config.Remote, currentBranch)))
-		} else {
-			fmt.Println("Removing old remote branch…")
-			if err := git.DeleteRemoteBranch(ctx.Config.Remote, currentBranch); err != nil {
-				ui.Warn("Failed to delete old remote branch: " + currentBranch)
-				fmt.Printf("   Delete manually: %s\n", ui.Cyan(fmt.Sprintf("git push %s --delete %s", ctx.Config.Remote, currentBranch)))
-			}
+		if err := git.PushSetUpstream(remote); err != nil {
+			return fmt.Errorf("renamed locally, but could not push %s: the remote branch is still %s\n   To finish: git push -u %s HEAD && %s", newBranch, oldRemoteRef, remote, deleteOld)
+		}
+		if prErr != nil {
+			return fmt.Errorf("renamed and pushed %s, but kept %s: deleting it would close any open PR, and the PR lookup failed\n   Once you have checked: %s", newBranch, oldRemoteRef, deleteOld)
+		}
+		fmt.Println("Removing old remote branch…")
+		if err := git.DeleteRemoteBranch(remote, currentBranch); err != nil {
+			return fmt.Errorf("renamed and pushed %s, but could not delete %s: %w\n   Delete it: %s", newBranch, oldRemoteRef, err, deleteOld)
+		}
 
-			// Recreate PR if one existed
-			if prDetails != nil {
-				fmt.Println("Recreating PR…")
-				labels := make([]string, len(prDetails.Labels))
-				for i, l := range prDetails.Labels {
-					labels[i] = l.Name
-				}
-				url, err := github.CreatePR(newBranch, prDetails.BaseRefName, prDetails.Title, prDetails.Body, prDetails.IsDraft, labels)
-				if err != nil {
-					ui.Warn("Failed to recreate PR")
-					fmt.Printf("   Create manually: %s\n", ui.Cyan("gh pr create"))
-				} else {
-					fmt.Printf("   %s\n", url)
-				}
+		// Recreate PR if one existed
+		if prDetails != nil {
+			fmt.Println("Recreating PR…")
+			labels := make([]string, len(prDetails.Labels))
+			for i, l := range prDetails.Labels {
+				labels[i] = l.Name
 			}
+			url, err := github.CreatePR(newBranch, prDetails.BaseRefName, prDetails.Title, prDetails.Body, prDetails.IsDraft, labels)
+			if err != nil {
+				return fmt.Errorf("renamed, but could not recreate PR #%d, which closed with %s: %w\n   Create it: gh pr create", prDetails.Number, oldRemoteRef, err)
+			}
+			fmt.Printf("   %s\n", url)
 		}
 	}
 

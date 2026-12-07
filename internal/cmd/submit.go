@@ -16,22 +16,27 @@ var submitCmd = &cobra.Command{
 	Short:   "Rebase on base branch + push to remote",
 	Long: `Rebase the current branch onto the base branch, then push to remote.
 
-Uses --force-with-lease for safety (fails if remote has unexpected commits).
+Pushes only the current branch, with --force-with-lease. If the remote branch
+holds commits yours never had, submit asks before overwriting them; without a
+terminal it refuses unless you pass --force.
 Cannot submit the base branch (use git push directly).`,
 	Example: `  wt submit              Rebase + push current branch
   wt submit --continue   Resume after resolving rebase conflicts
-  wt submit --abort      Abort rebase and cancel push`,
+  wt submit --abort      Abort rebase and cancel push
+  wt submit --force      Overwrite remote commits the branch never had`,
 	RunE: runSubmit,
 }
 
 var (
 	submitContinueFlag bool
 	submitAbortFlag    bool
+	submitForceFlag    bool
 )
 
 func init() {
 	submitCmd.Flags().BoolVar(&submitContinueFlag, "continue", false, "resume after resolving conflicts")
 	submitCmd.Flags().BoolVar(&submitAbortFlag, "abort", false, "abort and restore state")
+	submitCmd.Flags().BoolVarP(&submitForceFlag, "force", "f", false, "overwrite remote commits the branch never had")
 	addOutputFlag(submitCmd)
 	rootCmd.AddCommand(submitCmd)
 }
@@ -123,9 +128,9 @@ func runSubmit(cmd *cobra.Command, args []string) error {
 				}
 				return fmt.Errorf("failed to fetch: %w", fetchErr)
 			}
-			if ok, err := ui.ConfirmDiscard("Overwrite the remote commits?", false); !ok {
+			if ok, err := ui.ConfirmDiscard("Overwrite the remote commits?", submitForceFlag); !ok {
 				if err != nil {
-					return fmt.Errorf("push rejected: %s has commits you don't have\n   Check them with: git log HEAD..%s", expectedUpstream, expectedUpstream)
+					return fmt.Errorf("push rejected: %s has commits you don't have\n   Check them with: git log HEAD..%s\n   To overwrite them: wt submit --force", expectedUpstream, expectedUpstream)
 				}
 				return fmt.Errorf("push cancelled")
 			}

@@ -174,3 +174,24 @@ func TestSubmitRefusesDetachedHead(t *testing.T) {
 		t.Errorf("submit rebased a detached HEAD: %s, was %s", got, before)
 	}
 }
+
+// --force is how an agent, with no terminal to ask in, replaces remote
+// commits on purpose.
+func TestSubmitForceOverwritesRemoteCommits(t *testing.T) {
+	main, feat, remote, run := submitRepo(t)
+	mate := filepath.Join(filepath.Dir(main), "mate")
+	run(filepath.Dir(main), "clone", "-q", remote, mate)
+	run(mate, "checkout", "-q", "me/feat")
+	commitFile(t, run, mate, "mate.txt", "mate\n")
+	run(mate, "push", "-q", "origin", "me/feat")
+
+	commitFile(t, run, feat, "g.txt", "feat 2\n")
+	submitForceFlag = true
+	t.Cleanup(func() { submitForceFlag = false })
+	if err := runSubmit(submitCmd, nil); err != nil {
+		t.Fatalf("submit --force: %v", err)
+	}
+	if got, want := revParse(t, remote, "me/feat"), revParse(t, feat, "HEAD"); got != want {
+		t.Errorf("remote me/feat = %s, want the local branch %s", got, want)
+	}
+}

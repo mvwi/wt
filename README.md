@@ -184,7 +184,7 @@ Worktrees live next to the repo, in `../wt-<repo>/<name>`. `wt pr` works for PRs
 
 | Flag | Commands | Description |
 |------|----------|-------------|
-| `--force`, `-f` | `close`, `move` | Allow discarding uncommitted changes or unpushed commits. Without it, wt refuses (exit 1) when it can't ask |
+| `--force`, `-f` | `close`, `move`, `submit` | Allow discarding uncommitted changes, unpushed commits or (`submit`) remote commits your branch never had. Without it, wt refuses (exit 1) when it can't ask |
 | `--run "<cmd>"` | `new`, `pr`, `pull` | Run a command in the new worktree; wt exits with its code. E.g. `wt new fix-123 -i --run "claude 'fix issue 123'"` |
 | `--edit`, `-e` | `new`, `pr`, `pull` | Open the new worktree in your editor |
 | `--init`, `-i` | `new`, `pr`, `pull` | Run `wt init` after creating |
@@ -197,7 +197,7 @@ Worktrees live next to the repo, in `../wt-<repo>/<name>`. `wt pr` works for PRs
 
 ### When wt stops instead of guessing
 
-- `wt submit` asks before it overwrites remote commits your branch never had, and without a terminal it refuses. A remote branch that was deleted is pushed again.
+- `wt submit` asks before it overwrites remote commits your branch never had, and without a terminal it refuses unless you pass `--force`. A remote branch that was deleted is pushed again.
 - `wt rename` fetches the old remote branch first and refuses if it has commits you lack, or if the new remote name is taken. If it can't look up the PR it keeps the old remote branch and tells you the delete command. It refuses mid-rebase.
 - `wt rebase` puts back its own stash, not the newest one, and exits 1 if it can't. It refuses a detached HEAD and an uncommitted merge, cherry-pick or revert; `--all` skips those worktrees.
 - `wt close` and `wt prune` keep a branch that is a base branch, is mid-rebase, or gained commits after the check. A worktree git can't read (a broken index, a directory deleted by hand) needs `wt close --force`; `wt prune` skips it.

@@ -106,7 +106,7 @@ func runSubmit(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Nothing to push %s %s already matches your branch\n", ui.Dash, expectedUpstream)
 	case actualUpstream == expectedUpstream:
 		fmt.Println("Pushing to remote…")
-		if err := git.PushForceWithLease(); err != nil {
+		if err := git.PushForceWithLease(ctx.Config.Remote, branch); err != nil {
 			// Likely "stale info": the remote moved since we last fetched.
 			// After the fetch, a retry overwrites those remote commits.
 			fmt.Println()
@@ -123,7 +123,7 @@ func runSubmit(cmd *cobra.Command, args []string) error {
 			}
 			fmt.Println()
 			fmt.Println("Pushing to remote…")
-			if err := git.PushForceWithLease(); err != nil {
+			if err := git.PushForceWithLease(ctx.Config.Remote, branch); err != nil {
 				return fmt.Errorf("failed to push to remote: %w", err)
 			}
 		}

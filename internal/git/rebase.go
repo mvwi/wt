@@ -53,9 +53,11 @@ func MergeFFIn(dir, ref string) error {
 	return RunSilentIn(dir, "merge", "--ff-only", ref)
 }
 
-// PushForceWithLease pushes with --force-with-lease.
-func PushForceWithLease() error {
-	return RunPassthrough("push", "--force-with-lease")
+// PushForceWithLease pushes branch to remote with --force-with-lease. It
+// names the branch because a bare push follows push.default, and "matching"
+// would force every branch.
+func PushForceWithLease(remote, branch string) error {
+	return RunPassthrough("push", "--force-with-lease", remote, branch)
 }
 
 // PushSetUpstream pushes and sets the upstream.

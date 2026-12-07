@@ -87,3 +87,27 @@ func TestSubmitContinuePushesRebasedBranch(t *testing.T) {
 		t.Errorf("remote got a branch named HEAD")
 	}
 }
+
+// submit pushes the current branch only, whatever push.default says: with
+// "matching", a bare `git push --force-with-lease` forces every branch.
+func TestSubmitPushesOnlyCurrentBranch(t *testing.T) {
+	main, feat, remote, run := submitRepo(t)
+	other := filepath.Join(filepath.Dir(main), "wt-repo-other")
+	run(main, "worktree", "add", "-q", "-b", "me/other", other, "main")
+	commitFile(t, run, other, "o.txt", "other\n")
+	run(other, "push", "-q", "-u", "origin", "me/other")
+	pushed := revParse(t, remote, "me/other")
+	run(other, "commit", "-q", "--amend", "-m", "not ready")
+	run(main, "config", "push.default", "matching")
+	commitFile(t, run, feat, "g.txt", "feat 2\n")
+
+	if err := runSubmit(submitCmd, nil); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if got, want := revParse(t, remote, "me/feat"), revParse(t, feat, "HEAD"); got != want {
+		t.Errorf("remote me/feat = %s, want %s", got, want)
+	}
+	if got := revParse(t, remote, "me/other"); got != pushed {
+		t.Errorf("submit force-pushed me/other: remote = %s, want %s", got, pushed)
+	}
+}

@@ -113,6 +113,15 @@ func runSubmit(cmd *cobra.Command, args []string) error {
 			ui.Warn("Push rejected %s the remote branch has commits you haven't fetched", ui.Dash)
 			fmt.Println("  Fetching latest remote state…")
 			if fetchErr := git.Fetch(ctx.Config.Remote, branch); fetchErr != nil {
+				// The remote answers but has no such branch: it was deleted, so
+				// there is nothing to overwrite and a plain push brings it back.
+				if out, err := git.Run("ls-remote", "--heads", ctx.Config.Remote, "refs/heads/"+branch); err == nil && out == "" {
+					fmt.Println("  The remote branch was deleted. Pushing it again…")
+					if err := git.PushSetUpstream(ctx.Config.Remote); err != nil {
+						return fmt.Errorf("failed to push to remote: %w", err)
+					}
+					break
+				}
 				return fmt.Errorf("failed to fetch: %w", fetchErr)
 			}
 			if ok, err := ui.ConfirmDiscard("Overwrite the remote commits?", false); !ok {

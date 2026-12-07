@@ -111,3 +111,19 @@ func TestSubmitPushesOnlyCurrentBranch(t *testing.T) {
 		t.Errorf("submit force-pushed me/other: remote = %s, want %s", got, pushed)
 	}
 }
+
+// A remote branch deleted since the last fetch (after a merge, say) leaves a
+// stale tracking ref, so the lease fails. Nothing is there to overwrite:
+// submit pushes the branch again.
+func TestSubmitRemoteBranchDeleted(t *testing.T) {
+	_, feat, remote, run := submitRepo(t)
+	run(remote, "branch", "-q", "-D", "me/feat")
+	commitFile(t, run, feat, "g.txt", "feat 2\n")
+
+	if err := runSubmit(submitCmd, nil); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if got, want := revParse(t, remote, "me/feat"), revParse(t, feat, "HEAD"); got != want {
+		t.Errorf("remote me/feat = %s, want %s", got, want)
+	}
+}

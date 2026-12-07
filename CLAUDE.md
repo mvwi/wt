@@ -33,7 +33,7 @@ internal/
     prompt.go                Prompt segment from local refs + PR cache (no network)
     skill.go                 Print SKILL.md for AI agents, built from the command tree
     output.go                Shared --output json flag: addOutputFlag, startOutput, printJSON
-    hooks.go                 finishNew (end of every create flow), [hooks], WT_INDEX/WT_PORT, [init] env
+    hooks.go                 finishNew (end of every create flow), [hooks], WT_INDEX/WT_PORT (wt-index.lock), [init] env
     clone_darwin.go          clone_dirs via APFS clonefile (clone_other.go: cp --reflink=always)
     shell.go                 Shell wrapper output (init-shell fish|bash|zsh)
     completion.go            Shell completion generation
@@ -43,7 +43,7 @@ internal/
     branch.go                Branch operations + ahead/behind calculation
     repo.go                  Username, TopLevel, GitDir, Fetch
     status.go                HasChanges, StatusPorcelain, UnpushedCount
-    stash.go                 StashPush, StashPop
+    stash.go                 StashPush (returns the stash commit), StashRestore (by commit)
     rebase.go                Rebase, MergeFF, Push, state file management
   github/                    Wraps `gh` CLI — degrades gracefully if not installed
     github.go                PR listing, review/CI summaries, PR create and merge
@@ -82,13 +82,23 @@ We call the `git` CLI via `exec.Command`. go-git has poor worktree support and d
 `github.IsAvailable()` checks if `gh` is on PATH. All GitHub features (PR status in list, safety checks in close, remote rename) are skipped silently when `gh` isn't installed. JSON is parsed with `encoding/json` — no `jq` dependency.
 
 ### Create flows end in one place
-`new`, `pr` and `pull` all end in `finishCreate` (new.go), which calls `finishNew` (hooks.go) for init, `post_new` hooks and the next-step hint, then handles `--output json`, `--edit` and `--run`. Add new create-time behaviour there, not in each command.
+`new`, `pr` and `pull` all end in `finishCreate` (new.go), which calls `finishNew` (hooks.go) for init, `post_new` hooks and the next-step hint, then handles `--output json`, `--edit` and `--run`. Add new create-time behaviour there, not in each command. New branches go through `addBranchWorktree` (new.go): git makes the branch before it finds the path is taken, so a failed create deletes it again. `wt init` copies never write through a symlink, keep symlinks inside a copied directory, and leave nested checkouts (`.claude/worktrees/*`) out.
 
 ### Removing a worktree happens in one place
-`close`, `prune` and the dashboard's close all call `closeWorktree` (close.go): `pre_close` hooks, the removal, `post_close` hooks, then the branch delete. Pass `quiet` from a TUI, which owns the screen. Add remove-time behaviour there, not in each caller.
+`close`, `prune` and the dashboard all call `closeWorktree(ctx, path, branch, discard, quiet)` (close.go): `pre_close` hooks, the removal, `post_close` hooks, then the branch delete. Pass `quiet` from a TUI, which owns the screen. Add remove-time behaviour there, not in each caller.
+
+The caller's checks are old by the time the hooks have run, and agents commit in worktrees. So `discard` is true only when the user agreed to lose work. Without it `git worktree remove` runs unforced (git refuses a tree that turned dirty) and a branch with unsaved commits is kept. `closeWorktree` never deletes a base branch or the branch of a mid-rebase worktree; callers need not check.
+
+A git error is not a clean worktree. `git.HasChangesIn` and `git.UnsavedCountIn` return false and 0 on error, so never use them alone to decide a delete: close uses `git.StatusPorcelainIn` and `unsavedCount` (close.go), prune uses `pruneHold` (prune.go), and both keep what they cannot read.
 
 ### `wt move` carries changes in a stash
 `move` stashes in the source (`stash push -u`) and applies that stash, by commit, in the target: the stash ref is shared by all worktrees, and git merges the changes into the target's version of each file. Don't go back to copying files; whole-file copies overwrite the target's commits and mishandle symlinks and modes. Before stashing it refuses a worktree that is mid-rebase or mid-merge (`checkMovable`) and asks, via `ConfirmDiscard`, about paths the target has its own uncommitted version of (`moveClashes`): git half-applies a stash whose untracked file already exists. It only drops the stash it made (`dropStash` checks the commit), and on a conflict keeps it as a backup.
+
+### `wt rebase` restores its own stash, by commit
+The stash list is shared by every worktree, so the newest entry may be another worktree's. `git.StashPush` returns the stash commit, the state file `wt-rebase-state` holds `<stash commit|no>:<pre ref>`, and `restoreStash` puts it back with `git.StashRestore`. Never pop by position. A stash that won't restore is an error (exit 1) and stays in the list. `runRebaseWith` returns `errRebaseDeclined` when the user says no at a prompt: `wt rebase` exits 0 on it, and `submit` must stop before its push. Rebase refuses a detached HEAD and a worktree `checkMovable` rejects; `--all` skips them.
+
+### Remote branches: look before overwriting or deleting
+A tracking ref says what the last fetch saw, and any fetch moves it. `submit` pushes with `git.PushForceWithLease(remote, branch, true)`: it names the branch (a bare push follows `push.default`) and adds `--force-if-includes` (git 2.30), so the push is refused when the remote holds commits the branch never had; past that it asks with `ConfirmDiscard`. `rename` touches the remote only when the branch name changes, fetches the old remote branch first, and refuses if it has commits the local branch lacks. If the PR lookup fails it keeps the old remote branch: deleting it would close the PR.
 
 ### Hooks come only from global config
 `[hooks]` run without being asked for, so `config.Load` drops them from a repo's `.wt.toml` (sets `RepoHooksIgnored`, and `warnRepoHooks` says so). Never let repo-local config run commands implicitly; `[init] commands` are fine because the user runs `wt init` or passes `-i`.
@@ -154,9 +164,12 @@ go vet ./...      # Static analysis
 - GitHub operations go through `internal/github/`, always check `IsAvailable()` first
 - Interactive prompts use `ui.Confirm(message, defaultYes)` — defaultYes=true for safe operations (Y/n), false for destructive (y/N). Prompts that throw away work use `ui.ConfirmDiscard` instead (see "Discarding work needs --force")
 - Parse `git status --porcelain` through `git.StatusPorcelainIn`, never through `Run`/`RunIn`: those trim output, which eats the leading space of the first status line. It passes `-z`, so paths with spaces or non-ASCII bytes come back unquoted
-- A command that acts on the current worktree takes its root from `git.TopLevel()`, not `os.Getwd()`: the user may be in a subdirectory
+- A command that acts on the current worktree takes its root from `git.TopLevel()`, not `os.Getwd()`: the user may be in a subdirectory, or have come in through a symlink (git's paths are resolved; `$PWD` is not)
+- `git.CurrentBranch` reports a detached HEAD as the string "HEAD" with no error. A command that pushes, renames or looks up a PR calls `git.BranchIn(dir)` instead: the branch under rebase mid-rebase, an error when HEAD is detached on purpose
 - A worktree with no branch checked out is not always detached on purpose: git detaches HEAD for the length of a rebase. `git.RebaseStateIn(path)` says whether one is under way and which branch it is rebasing. `collectWorktreeInfos` uses it so the row keeps its branch and PR (`Rebasing` set); a truly detached row gets the `detachedBranch` placeholder, which `prBranches` keeps out of GitHub queries. Never start or abort a rebase in a worktree without checking it first, and don't delete the branch of a mid-rebase worktree: it still points at the pre-rebase commits
 - State shared by all worktrees (the `wt switch -` target) goes in the common git dir; `git.SaveStateFile` writes to the current worktree's own git dir, which suits per-worktree state like the rebase stash marker
+- A failed step exits non-zero even when earlier steps worked (rename's remote steps, a prune removal): say what was done and what is left, and don't roll back. Agents can't read a warning
+- Run the binary by hand only with `CI=1` and a throwaway `HOME`: the update check calls api.github.com and wt writes caches under the real one
 - Spinners draw nothing when stdout isn't a TTY; never print progress text that would leak into pipes
 - TUI tests drive the model directly: `newDashModel(cfg)`, then `Update` with `tea.WindowSizeMsg` / `tea.KeyPressMsg`, and assert on `View().Content` (see `internal/tui/dash_test.go`)
 - Auto-install uses `detectInstallCommand()` from `install.go` — update `knownLockfiles` there when adding new package managers

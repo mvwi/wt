@@ -99,7 +99,7 @@ With zero configuration, `wt init` detects your package manager from lockfiles, 
 You push your branch and alt-tab to GitHub, refreshing until CI goes green and reviewers approve. If a check fails, you might not notice for 10 minutes.
 
 ```sh
-wt submit                     # Rebase onto main + push (force-with-lease)
+wt submit                     # Rebase onto main + push (never over commits you haven't had)
 # "Watch PR status? [Y/n]"
 wt watch                      # Live terminal dashboard, polls every 15s
 ```
@@ -160,7 +160,7 @@ eval "$(wt completion zsh)"
 | `wt close [name]` | `rm` | Close and clean up a worktree |
 | `wt rename <name>` | `rn` | Rename worktree, branch, and remote |
 | `wt prune` | | Clean up stale worktrees (merged/closed PRs) |
-| `wt pull <branch> [name]` | | Pull a remote branch into a new worktree |
+| `wt pull <branch> [name]` | | Pull a remote branch into a new worktree (`<remote>/<branch>` for another remote) |
 | `wt pr <number>` | | Checkout a PR into a worktree |
 | `wt open [name]` | | Open PR in browser |
 | `wt watch [branch or PR]` | | Watch PR until mergeable or blocked |
@@ -194,6 +194,16 @@ Worktrees live next to the repo, in `../wt-<repo>/<name>`. `wt pr` works for PRs
 | `--merge` | `watch` | Auto-merge PR when ready |
 
 `wt edit` picks `$WT_EDITOR`, then `$VISUAL`, then the first of `cursor`, `code`, `zed` on your PATH.
+
+### When wt stops instead of guessing
+
+- `wt submit` asks before it overwrites remote commits your branch never had, and without a terminal it refuses. A remote branch that was deleted is pushed again.
+- `wt rename` fetches the old remote branch first and refuses if it has commits you lack, or if the new remote name is taken. If it can't look up the PR it keeps the old remote branch and tells you the delete command. It refuses mid-rebase.
+- `wt rebase` puts back its own stash, not the newest one, and exits 1 if it can't. It refuses a detached HEAD and an uncommitted merge, cherry-pick or revert; `--all` skips those worktrees.
+- `wt close` and `wt prune` keep a branch that is a base branch, is mid-rebase, or gained commits after the check. A worktree git can't read (a broken index, a directory deleted by hand) needs `wt close --force`; `wt prune` skips it.
+- `wt prune` exits 1 when a removal fails, and `--dry-run` changes nothing.
+- `wt switch` with no name needs a terminal for the picker.
+- A step that fails after earlier ones worked exits non-zero and says what is left to do.
 
 ### Prompt segment
 
@@ -350,7 +360,7 @@ A `.wt.toml` in a repo root always wins, but most users won't need one.
 - `--output json` on `list`, `new`, `pr`, `pull`, `switch`, `close` and `submit` prints only JSON to stdout and never prompts; a needed confirmation becomes an error
 - `wt list --output toon` outputs token-efficient worktree and PR status (~50% fewer tokens than JSON)
 - Commands emit `cta: cmd1 | cmd2` on stdout when piped (non-TTY), telling agents what to run next
-- `-y` never discards work. `wt close` refuses to drop uncommitted changes or unpushed commits without `--force`, and `wt prune` skips worktrees that have either, so an agent can't lose work by accident
+- `-y` never discards work. `wt close` refuses to drop uncommitted changes or unpushed commits without `--force`, and `wt prune` skips worktrees that have either, so an agent can't lose work by accident. That holds for work that arrives late too: a commit or file that shows up after the check keeps its worktree or branch
 - `wt init` auto-copies AI config (`.claude`, `.cursorrules`, `.cursor/rules`) to new worktrees
 
 ### LLM Instructions
@@ -374,7 +384,7 @@ Key commands:
 - `wt close [name]` — clean up a worktree when done
 - `wt prune` — remove worktrees whose PRs were merged or closed
 
-Use `wt submit` instead of `git push` — it rebases onto the base branch first and uses `--force-with-lease` for safety. Use `wt rebase` instead of `git rebase` — it handles fetching and knows the configured base branch. Use `wt new <name> --init` to create fully set up worktrees with dependencies installed.
+Use `wt submit` instead of `git push` — it rebases onto the base branch first, pushes only the current branch, and refuses to overwrite remote commits the branch never had. Use `wt rebase` instead of `git rebase` — it handles fetching and knows the configured base branch. Use `wt new <name> --init` to create fully set up worktrees with dependencies installed.
 
 Run `wt <command> --help` for detailed usage of any command.
 ~~~

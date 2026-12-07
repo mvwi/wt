@@ -57,6 +57,14 @@ func runSubmit(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("not in a git repository or detached HEAD\n   Run this from inside a worktree")
 	}
 
+	// Git detaches HEAD while a rebase is paused, so --continue takes the
+	// branch from the rebase: that is the one to push once it finishes.
+	if submitContinueFlag {
+		if inProgress, rebasing := git.RebaseStateIn(""); inProgress && rebasing != "" {
+			branch = rebasing
+		}
+	}
+
 	if ctx.isBaseBranch(branch) {
 		return fmt.Errorf("cannot submit the base branch (%s)\n   Switch to a feature worktree, or use git push directly", branch)
 	}

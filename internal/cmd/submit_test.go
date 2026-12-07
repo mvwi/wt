@@ -1,0 +1,89 @@
+package cmd
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mvwi/wt/internal/git"
+)
+
+// submitRepo is guardRepo plus a worktree on me/feat, one commit ahead of
+// main and pushed with its upstream set. The test runs inside that worktree,
+// with gh off PATH.
+func submitRepo(t *testing.T) (main, feat, remote string, run func(dir string, args ...string)) {
+	t.Helper()
+	main, run = guardRepo(t)
+	// git, and the `true` that rebase --continue uses as its editor.
+	bin := t.TempDir()
+	for _, tool := range []string{"git", "true"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	oldContinue, oldAbort := submitContinueFlag, submitAbortFlag
+	t.Cleanup(func() { submitContinueFlag, submitAbortFlag = oldContinue, oldAbort })
+
+	run(main, "config", "user.email", "t@t")
+	remote = filepath.Join(filepath.Dir(main), "remote.git")
+	feat = filepath.Join(filepath.Dir(main), "wt-repo-feat")
+	run(main, "worktree", "add", "-q", "-b", "me/feat", feat, "main")
+	writeFiles(t, feat, map[string]string{"g.txt": "feat\n"})
+	run(feat, "add", "-A")
+	run(feat, "commit", "-q", "-m", "feat")
+	run(feat, "push", "-q", "-u", "origin", "me/feat")
+	t.Chdir(feat)
+	return main, feat, remote, run
+}
+
+// commitFile writes one file in dir and commits it.
+func commitFile(t *testing.T, run func(dir string, args ...string), dir, name, content string) {
+	t.Helper()
+	writeFiles(t, dir, map[string]string{name: content})
+	run(dir, "add", "-A")
+	run(dir, "commit", "-q", "-m", name)
+}
+
+func revParse(t *testing.T, dir, ref string) string {
+	t.Helper()
+	out, err := git.RunIn(dir, "rev-parse", ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Git detaches HEAD while a rebase is paused. submit --continue must still
+// push the branch that was being rebased, with the lease, not "HEAD".
+func TestSubmitContinuePushesRebasedBranch(t *testing.T) {
+	main, feat, remote, run := submitRepo(t)
+	commitFile(t, run, main, "g.txt", "main\n")
+	run(main, "push", "-q", "origin", "main")
+
+	if err := runSubmit(submitCmd, nil); err == nil {
+		t.Fatal("submit over a conflict returned nil, want an error")
+	}
+	if got, want := revParse(t, remote, "me/feat"), revParse(t, feat, "me/feat"); got != want {
+		t.Fatalf("a paused rebase pushed: remote me/feat = %s, want %s", got, want)
+	}
+
+	writeFiles(t, feat, map[string]string{"g.txt": "both\n"})
+	run(feat, "add", "g.txt")
+	submitContinueFlag = true
+	if err := runSubmit(submitCmd, nil); err != nil {
+		t.Fatalf("submit --continue: %v", err)
+	}
+	if got, want := revParse(t, remote, "me/feat"), revParse(t, feat, "HEAD"); got != want {
+		t.Errorf("remote me/feat = %s, want the rebased %s", got, want)
+	}
+	if out, _ := git.RunIn(remote, "branch", "--list", "HEAD"); strings.TrimSpace(out) != "" {
+		t.Errorf("remote got a branch named HEAD")
+	}
+}

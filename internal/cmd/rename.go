@@ -108,7 +108,8 @@ func runRename(cmd *cobra.Command, args []string) error {
 	if renameRemote {
 		// The old remote branch gets deleted, so look at what it holds now,
 		// not at what the last fetch saw.
-		if err := git.Fetch(remote, currentBranch); err != nil {
+		// Run, not Fetch: its error carries git's reason (offline, branch gone).
+		if _, err := git.Run("fetch", remote, currentBranch); err != nil {
 			return fmt.Errorf("could not fetch %s: %w\n   Use --local to rename only the local branch and directory", oldRemoteRef, err)
 		}
 		if ab, err := git.GetAheadBehind(oldRemoteRef); err != nil || ab.Behind > 0 {

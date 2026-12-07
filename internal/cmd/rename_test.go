@@ -89,3 +89,57 @@ func TestRenameRefusesInvalidName(t *testing.T) {
 		t.Error("a refused rename changed something")
 	}
 }
+
+// remoteBranches lists the branches of the bare remote, space separated.
+func remoteBranches(t *testing.T, root string) string {
+	t.Helper()
+	out, err := git.RunIn(filepath.Join(root, "remote.git"), "branch", "--format=%(refname:short)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(strings.Fields(out), " ")
+}
+
+// The plain case: branch, directory, remote branch and upstream all move.
+func TestRenameMovesBranchDirectoryAndRemote(t *testing.T) {
+	root, feat, _ := renameRepo(t)
+	newPath := filepath.Join(root, "wt-repo", "new")
+
+	if err := runRename(renameCmd, []string{"new"}); err != nil {
+		t.Fatal(err)
+	}
+	if isDir(feat) || !isDir(newPath) {
+		t.Error("the directory did not move")
+	}
+	if git.BranchExists("t/feat") || !git.BranchExists("t/new") {
+		t.Error("the branch was not renamed")
+	}
+	if got := remoteBranches(t, root); got != "main t/new" {
+		t.Errorf("remote branches = %q, want %q", got, "main t/new")
+	}
+	if up, _ := git.RunIn(newPath, "rev-parse", "--abbrev-ref", "@{upstream}"); up != "origin/t/new" {
+		t.Errorf("upstream = %q, want origin/t/new", up)
+	}
+	if got := readFile(t, filepath.Join(root, "cd")); got != newPath {
+		t.Errorf("cd target = %q, want %q", got, newPath)
+	}
+}
+
+// When only the directory is off, the remote branch already has the right
+// name: it must stay, and its PR with it.
+func TestRenameDirectoryOnlyKeepsRemoteBranch(t *testing.T) {
+	root, feat, run := renameRepo(t)
+	odd := filepath.Join(root, "wt-repo", "odd")
+	run(filepath.Join(root, "repo"), "worktree", "move", feat, odd)
+	t.Chdir(odd)
+
+	if err := runRename(renameCmd, []string{"feat"}); err != nil {
+		t.Fatal(err)
+	}
+	if !isDir(feat) {
+		t.Error("the directory did not move")
+	}
+	if got := remoteBranches(t, root); got != "main t/feat" {
+		t.Errorf("remote branches = %q, want %q", got, "main t/feat")
+	}
+}

@@ -97,16 +97,18 @@ func runRename(cmd *cobra.Command, args []string) error {
 	}
 
 	// Check remote and PR
-	hasRemote := false
+	remote := ctx.Config.Remote
+	oldRemoteRef := remote + "/" + currentBranch
+	hasRemote := !renameLocalOnly && git.RemoteBranchExists(oldRemoteRef)
+	// With the branch name unchanged the remote branch is already right.
+	renameRemote := hasRemote && currentBranch != newBranch
 	var prDetails *github.PRDetails
+	var prErr error
 
-	if !renameLocalOnly {
-		if git.RemoteBranchExists(ctx.Config.Remote + "/" + currentBranch) {
-			hasRemote = true
-			prDetails, err = github.GetPRDetails(currentBranch)
-			if err != nil {
-				ui.Warn("Could not fetch PR details: %v", err)
-			}
+	if renameRemote {
+		prDetails, prErr = github.GetPRDetails(currentBranch)
+		if prErr != nil {
+			ui.Warn("Could not fetch PR details: %v", prErr)
 		}
 	}
 
@@ -128,11 +130,13 @@ func runRename(cmd *cobra.Command, args []string) error {
 	switch {
 	case renameLocalOnly:
 		fmt.Printf("  Remote:    %s\n", ui.Dim("(skipped, --local)"))
-	case hasRemote:
-		fmt.Printf("  Remote:    %s/%s → %s/%s\n", ctx.Config.Remote, currentBranch, ctx.Config.Remote, newBranch)
+	case renameRemote:
+		fmt.Printf("  Remote:    %s → %s/%s\n", oldRemoteRef, remote, newBranch)
 		if prDetails != nil {
 			fmt.Printf("             └─ PR #%d will be recreated\n", prDetails.Number)
 		}
+	case hasRemote:
+		fmt.Printf("  Remote:    %s\n", ui.Dim(oldRemoteRef+" (no change)"))
 	default:
 		fmt.Printf("  Remote:    %s\n", ui.Dim("(no remote branch)"))
 	}
@@ -169,7 +173,7 @@ func runRename(cmd *cobra.Command, args []string) error {
 	}
 
 	// Step 3: Update remote branch
-	if hasRemote && !renameLocalOnly {
+	if renameRemote {
 		fmt.Println("Pushing new branch…")
 		if err := git.PushSetUpstream(ctx.Config.Remote); err != nil {
 			fmt.Println()

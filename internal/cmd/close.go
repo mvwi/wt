@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/mvwi/wt/internal/git"
@@ -105,20 +106,30 @@ func runClose(cmd *cobra.Command, args []string) error {
 
 	targetBranch, _ = git.CurrentBranchIn(targetPath)
 
-	// Safety: uncommitted changes
-	if git.HasChangesIn(targetPath) {
+	// Safety: uncommitted changes. A status that fails is not a clean tree.
+	changes, err := git.StatusPorcelainIn(targetPath)
+	if err != nil {
+		ui.Warn("Could not check for uncommitted changes: %s", firstLine(err.Error()))
+	} else if len(changes) > 0 {
 		ui.Warn("Worktree has uncommitted changes:")
 		short, _ := git.StatusShortIn(targetPath)
 		fmt.Println(short)
 		fmt.Println()
+	}
+	if err != nil || len(changes) > 0 {
 		if ok, err := ui.ConfirmDiscard("Discard changes and close?", closeForceFlag); !ok {
 			return cancelled(err)
 		}
 	}
 
 	// Safety: commits that exist only on this branch
-	if n := git.UnsavedCountIn(targetPath, ctx.baseRef()); n > 0 {
+	n, err := unsavedCount(targetPath, "HEAD", ctx.baseRef())
+	if err != nil {
+		ui.Warn("Could not count %s commits: %s", ctx.unsavedLabel(), firstLine(err.Error()))
+	} else if n > 0 {
 		ui.Warn("Branch has %d %s commit(s)", n, ctx.unsavedLabel())
+	}
+	if err != nil || n > 0 {
 		if ok, err := ui.ConfirmDiscard("Discard commits and close?", closeForceFlag); !ok {
 			return cancelled(err)
 		}
@@ -228,6 +239,23 @@ func closeWorktree(ctx *cmdContext, path, branch string, quiet bool) (branchDele
 		return false, nil
 	}
 	return true, nil
+}
+
+// unsavedCount is git.UnsavedCountIn for any rev, and it returns git's error
+// instead of 0: a count that could not be read must not pass for "nothing
+// to lose".
+func unsavedCount(dir, rev, base string) (int, error) {
+	args := []string{"rev-list", "--count", rev, "--not"}
+	for _, ref := range []string{base, rev + "@{upstream}"} {
+		if git.RunSilentIn(dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}") == nil {
+			args = append(args, ref)
+		}
+	}
+	out, err := git.RunIn(dir, args...)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
 }
 
 // cancelled ends a command after a declined prompt: exit 0 for a plain "no",

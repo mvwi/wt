@@ -244,3 +244,42 @@ func TestCloseWorktreeKeepsMidRebaseBranch(t *testing.T) {
 		t.Error("want the worktree gone and the branch kept")
 	}
 }
+
+// A guard that cannot read the worktree must not take it for clean: -y is
+// refused, and only --force goes ahead.
+func TestCloseRefusesWhatItCannotCheck(t *testing.T) {
+	main, run := guardRepo(t)
+	oldYes := ui.YesFlag
+	ui.YesFlag = true
+	t.Cleanup(func() { ui.YesFlag = oldYes })
+
+	path := filepath.Join(filepath.Dir(main), "wt-repo", "a")
+	run(main, "worktree", "add", "-q", "-b", "me/a", path, "origin/main")
+	if err := os.WriteFile(filepath.Join(path, "work"), []byte("staged"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(path, "add", "work")
+	index, err := git.RunIn(path, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(index, []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runClose(closeCmd, []string{"a"}); !errors.Is(err, ui.ErrNeedsForce) {
+		t.Fatalf("close -y with an unreadable index = %v, want ErrNeedsForce", err)
+	}
+	if !isDir(path) {
+		t.Fatal("close removed a worktree it could not check")
+	}
+
+	closeForceFlag = true
+	t.Cleanup(func() { closeForceFlag = false })
+	if err := runClose(closeCmd, []string{"a"}); err != nil {
+		t.Fatalf("close --force = %v, want nil", err)
+	}
+	if isDir(path) {
+		t.Error("worktree is still there after --force")
+	}
+}

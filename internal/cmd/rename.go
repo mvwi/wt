@@ -106,6 +106,17 @@ func runRename(cmd *cobra.Command, args []string) error {
 	var prErr error
 
 	if renameRemote {
+		// The old remote branch gets deleted, so look at what it holds now,
+		// not at what the last fetch saw.
+		if err := git.Fetch(remote, currentBranch); err != nil {
+			return fmt.Errorf("could not fetch %s: %w\n   Use --local to rename only the local branch and directory", oldRemoteRef, err)
+		}
+		if ab, err := git.GetAheadBehind(oldRemoteRef); err != nil || ab.Behind > 0 {
+			return fmt.Errorf("%s has commits this branch does not\n   Pull them first: renaming deletes %s", oldRemoteRef, oldRemoteRef)
+		}
+		if git.RemoteBranchExists(remote + "/" + newBranch) {
+			return fmt.Errorf("remote branch already exists: %s/%s", remote, newBranch)
+		}
 		prDetails, prErr = github.GetPRDetails(currentBranch)
 		if prErr != nil {
 			ui.Warn("Could not fetch PR details: %v", prErr)

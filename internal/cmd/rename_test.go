@@ -143,3 +143,38 @@ func TestRenameDirectoryOnlyKeepsRemoteBranch(t *testing.T) {
 		t.Errorf("remote branches = %q, want %q", got, "main t/feat")
 	}
 }
+
+// Renaming deletes the old remote branch, so commits pushed there by someone
+// else since the last fetch would go with it.
+func TestRenameRefusesWhenRemoteHasNewCommits(t *testing.T) {
+	root, feat, run := renameRepo(t)
+	other := filepath.Join(root, "other")
+	run(root, "clone", "-q", "-b", "t/feat", filepath.Join(root, "remote.git"), other)
+	run(other, "commit", "-q", "--allow-empty", "-m", "theirs")
+	run(other, "push", "-q", "origin", "t/feat")
+
+	err := runRename(renameCmd, []string{"new"})
+	if err == nil || !strings.Contains(err.Error(), "Pull them first") {
+		t.Fatalf("rename over unseen remote commits = %v, want a refusal", err)
+	}
+	if !isDir(feat) || !git.BranchExists("t/feat") {
+		t.Error("the refused rename changed something locally")
+	}
+	if got := remoteBranches(t, root); got != "main t/feat" {
+		t.Errorf("remote branches = %q, want %q", got, "main t/feat")
+	}
+}
+
+// A remote branch that already has the new name belongs to something else.
+func TestRenameRefusesExistingRemoteBranch(t *testing.T) {
+	root, feat, run := renameRepo(t)
+	run(filepath.Join(root, "repo"), "push", "-q", "origin", "main:refs/heads/t/new")
+
+	err := runRename(renameCmd, []string{"new"})
+	if err == nil || !strings.Contains(err.Error(), "remote branch already exists") {
+		t.Fatalf("rename onto an existing remote branch = %v, want a refusal", err)
+	}
+	if !isDir(feat) || !git.BranchExists("t/feat") {
+		t.Error("the refused rename changed something locally")
+	}
+}

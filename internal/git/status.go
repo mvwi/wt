@@ -18,6 +18,11 @@ func (f FileChange) IsRename() bool {
 	return strings.Contains(f.Status, "R")
 }
 
+// IsUnmerged returns true if this path is in conflict.
+func (f FileChange) IsUnmerged() bool {
+	return strings.Contains(f.Status, "U") || f.Status == "AA" || f.Status == "DD"
+}
+
 // statusArgs builds a `git status` call that takes no optional locks. Plain
 // status grabs index.lock to save its refreshed stat cache, so a wt command
 // looking at a worktree could make a commit running there fail with

@@ -2,9 +2,9 @@ package cmd
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/mvwi/wt/internal/git"
 	"github.com/mvwi/wt/internal/ui"
@@ -20,7 +20,11 @@ var moveCmd = &cobra.Command{
 
 If the target worktree doesn't exist, offers to create a new one from the base branch.
 Asks before overwriting files the destination has its own changes to
-(--yes does not skip this; --force does).`,
+(--yes does not skip this; --force does).
+
+The changes travel in a git stash, so they merge into the target's version of
+each file. Where the target's commits clash with them, the files get conflict
+markers to resolve there and the stash is kept as a backup.`,
 	Example: `  wt move sidebar         Move changes to existing "sidebar" worktree
   wt move new-feature     Move changes (creates worktree if needed)
   wt move sidebar --yes   Skip prompts that lose no work
@@ -50,7 +54,6 @@ func runMove(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Get changes
 	changes, err := git.StatusPorcelain()
 	if err != nil {
 		return err
@@ -58,126 +61,95 @@ func runMove(cmd *cobra.Command, args []string) error {
 	if len(changes) == 0 {
 		return fmt.Errorf("no changes to move\n   Nothing modified, staged, or untracked in current worktree")
 	}
-
-	// Categorize: copy vs delete
-	var filesToCopy, filesToDelete []string
-	for _, c := range changes {
-		switch {
-		case c.IsRename():
-			filesToDelete = append(filesToDelete, c.OldPath)
-			src := filepath.Join(sourceRoot, c.Path)
-			if fileExists(src) {
-				filesToCopy = append(filesToCopy, c.Path)
-			}
-		case fileExists(filepath.Join(sourceRoot, c.Path)):
-			filesToCopy = append(filesToCopy, c.Path)
-		default:
-			filesToDelete = append(filesToDelete, c.Path)
-		}
+	if err := checkMovable(sourceRoot, changes, "this worktree"); err != nil {
+		return err
 	}
 
-	totalCount := len(filesToCopy) + len(filesToDelete)
-	if totalCount == 0 {
-		return fmt.Errorf("no files to move")
-	}
-
-	// Resolve target worktree
 	targetPath, createdNew, err := resolveOrCreateTarget(ctx, targetName)
 	if err != nil {
 		return err
 	}
-
-	// Prevent moving to self
 	if sourceRoot == targetPath {
 		return fmt.Errorf("can't move changes to the same worktree\n   Specify a different worktree: wt move <name>")
 	}
-
 	targetShort := ctx.shortName(targetPath)
 
-	// Safety: check for conflicting changes in destination
 	destChanges, err := git.StatusPorcelainIn(targetPath)
 	if err != nil {
 		return fmt.Errorf("failed to check destination for conflicts: %w", err)
 	}
-	if len(destChanges) > 0 {
-		var destFiles []string
-		for _, dc := range destChanges {
-			destFiles = append(destFiles, dc.Path)
-		}
+	if err := checkMovable(targetPath, destChanges, targetShort); err != nil {
+		return err
+	}
 
+	// Safety: the destination's own uncommitted work in the same files.
+	if clashes := moveClashes(targetPath, changes, destChanges); len(clashes) > 0 {
+		ui.Warn("Destination has its own changes to %d file(s):", len(clashes))
+		for _, f := range clashes {
+			fmt.Printf("   • %s\n", f)
+		}
+		fmt.Println()
+		if ok, err := ui.ConfirmDiscard("Overwrite?", moveForceFlag); !ok {
+			return cancelled(err)
+		}
+		fmt.Println()
+		discardIn(targetPath, clashes)
+	}
+
+	fmt.Printf("Moving %d change(s) → %s\n", len(changes), targetShort)
+
+	// Carry the changes in a stash: every worktree of a repo sees it, and git
+	// merges it into the target's version of each file.
+	before := stashTip(sourceRoot)
+	if _, err := git.RunIn(sourceRoot, "stash", "push", "-u", "-m", "wt move to "+targetShort); err != nil {
+		return fmt.Errorf("failed to stash changes: %w", err)
+	}
+	nothing := fmt.Errorf("git stashed nothing, so there is nothing to move\n   Nested repositories can't be moved this way")
+	stash := stashTip(sourceRoot)
+	if stash == "" || stash == before {
+		return nothing
+	}
+	// What stash would not take (a nested repository) stays where it was.
+	left, _ := git.StatusPorcelainIn(sourceRoot)
+	if len(left) >= len(changes) {
+		// The stash looks empty. Apply it back before dropping, in case it isn't.
+		if _, err := git.RunIn(sourceRoot, "stash", "apply", stash); err == nil {
+			dropStash(sourceRoot, stash)
+		}
+		return nothing
+	}
+
+	if _, applyErr := git.RunIn(targetPath, "stash", "apply", stash); applyErr != nil {
+		after, _ := git.StatusPorcelainIn(targetPath)
 		var conflicts []string
-		allFiles := make([]string, 0, len(filesToCopy)+len(filesToDelete))
-		allFiles = append(allFiles, filesToCopy...)
-		allFiles = append(allFiles, filesToDelete...)
-		for _, f := range allFiles {
-			for _, df := range destFiles {
-				if f == df {
-					conflicts = append(conflicts, f)
-				}
+		for _, c := range after {
+			if c.IsUnmerged() {
+				conflicts = append(conflicts, c.Path)
 			}
 		}
-
-		if len(conflicts) > 0 {
-			ui.Warn("Destination has its own changes to %d file(s):", len(conflicts))
-			for _, f := range conflicts {
-				fmt.Printf("   • %s\n", f)
+		if len(conflicts) == 0 {
+			// Nothing merged: put the changes back where they came from.
+			if _, err := git.RunIn(sourceRoot, "stash", "apply", stash); err != nil {
+				return fmt.Errorf("could not move changes to %s: %w\n   Your changes are in the stash: git stash pop", targetShort, applyErr)
 			}
-			fmt.Println()
-			if ok, err := ui.ConfirmDiscard("Overwrite?", moveForceFlag); !ok {
-				return cancelled(err)
-			}
-			fmt.Println()
+			dropStash(sourceRoot, stash)
+			return fmt.Errorf("could not move changes to %s: %w\n   Your changes are back in this worktree", targetShort, applyErr)
 		}
+		ui.Warn("%s has other commits to %d of these file(s):", targetShort, len(conflicts))
+		for _, f := range conflicts {
+			fmt.Printf("   • %s\n", f)
+		}
+		return fmt.Errorf("moved to %s with conflicts to resolve there\n   A copy of your changes is in the stash; run 'git stash drop' when done", targetShort)
 	}
+	dropStash(sourceRoot, stash)
 
-	// Move files
-	fmt.Printf("Moving %d file(s) → %s\n", totalCount, targetShort)
-
-	var copied, deleted, errors int
-
-	for _, file := range filesToCopy {
-		destDir := filepath.Dir(filepath.Join(targetPath, file))
-		if err := os.MkdirAll(destDir, 0755); err != nil {
-			return fmt.Errorf("failed to create directory %s: %w", destDir, err)
-		}
-
-		if err := copyFile(filepath.Join(sourceRoot, file), filepath.Join(targetPath, file)); err != nil {
-			fmt.Printf("  %s Failed to copy: %s\n", ui.Red(ui.Fail), file)
-			errors++
-		} else {
-			copied++
-		}
-	}
-
-	for _, file := range filesToDelete {
-		dest := filepath.Join(targetPath, file)
-		if fileExists(dest) {
-			if err := os.Remove(dest); err != nil {
-				fmt.Printf("  %s Failed to delete: %s\n", ui.Red(ui.Fail), file)
-				errors++
-			} else {
-				deleted++
-			}
-		}
-	}
-
-	// Clean up source worktree
-	if errors == 0 {
-		_ = git.RunSilentIn(sourceRoot, "reset", ".")
-		if err := git.RunSilentIn(sourceRoot, "checkout", "."); err != nil {
-			ui.Warn("Could not restore source worktree: %v", err)
-		}
-		if err := git.RunSilentIn(sourceRoot, "clean", "-fd"); err != nil {
-			ui.Warn("Could not clean source untracked files: %v", err)
-		}
-	}
-
-	// Summary
 	fmt.Println()
-	if errors == 0 {
-		ui.Success("Moved %d change(s) to %s", copied+deleted, targetShort)
-	} else {
-		ui.Warn("Done with %d error(s) — source worktree not cleaned up", errors)
+	ui.Success("Moved %d change(s) to %s", len(changes)-len(left), targetShort)
+	if len(left) > 0 {
+		ui.Warn("Left in this worktree (git can't stash these):")
+		for _, c := range left {
+			fmt.Printf("   • %s\n", c.Path)
+		}
 	}
 
 	fmt.Println()
@@ -187,6 +159,75 @@ func runMove(cmd *cobra.Command, args []string) error {
 		fmt.Println("  wt init    # run init commands from .wt.toml")
 	}
 	return nil
+}
+
+// checkMovable refuses a worktree that is mid-rebase, mid-merge or holds
+// unresolved conflicts: stashing or applying there would wreck that work.
+func checkMovable(dir string, changes []git.FileChange, label string) error {
+	busy, _ := git.RebaseStateIn(dir)
+	for _, ref := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
+		busy = busy || git.RunSilentIn(dir, "rev-parse", "--verify", "--quiet", ref) == nil
+	}
+	if busy {
+		return fmt.Errorf("%s is in the middle of a rebase, merge, cherry-pick or revert\n   Finish or abort it first", label)
+	}
+	if slices.ContainsFunc(changes, git.FileChange.IsUnmerged) {
+		return fmt.Errorf("%s has unresolved conflicts\n   Resolve them first", label)
+	}
+	return nil
+}
+
+// moveClashes lists the paths the move would write that the target has its
+// own uncommitted changes to, plus new files the target already has on disk:
+// git won't restore an untracked file over an existing one, and it stops
+// with the move half done.
+func moveClashes(targetPath string, changes, destChanges []git.FileChange) []string {
+	dirty := map[string]bool{}
+	for _, dc := range destChanges {
+		dirty[dc.Path] = true
+		dirty[dc.OldPath] = true
+	}
+	var clashes []string
+	for _, c := range changes {
+		for _, p := range []string{c.Path, c.OldPath} {
+			if p == "" {
+				continue
+			}
+			_, statErr := os.Lstat(filepath.Join(targetPath, p))
+			if dirty[p] || (c.Status == "??" && statErr == nil) {
+				clashes = append(clashes, p)
+			}
+		}
+	}
+	slices.Sort(clashes)
+	return slices.Compact(clashes)
+}
+
+// discardIn throws away the target's own version of each path: staged and
+// unstaged edits, and then the file itself where the move brings a new one.
+// Best-effort: what it can't clear makes the stash apply fail, which is reported.
+func discardIn(dir string, paths []string) {
+	for _, p := range paths {
+		_ = git.RunSilentIn(dir, "--literal-pathspecs", "reset", "-q", "HEAD", "--", p)
+		_ = git.RunSilentIn(dir, "--literal-pathspecs", "checkout", "-q", "--", p)
+		_ = git.RunSilentIn(dir, "--literal-pathspecs", "clean", "-fq", "--", p)
+	}
+}
+
+// stashTip is the commit of the newest stash, "" if there is none.
+func stashTip(dir string) string {
+	out, err := git.RunIn(dir, "rev-parse", "--verify", "--quiet", "refs/stash")
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// dropStash drops the newest stash if it is still the one this move made.
+func dropStash(dir, stash string) {
+	if stashTip(dir) == stash {
+		_ = git.RunSilentIn(dir, "stash", "drop", "-q")
+	}
 }
 
 func resolveOrCreateTarget(ctx *cmdContext, name string) (string, bool, error) {
@@ -244,33 +285,4 @@ func resolveOrCreateTarget(ctx *cmdContext, name string) (string, bool, error) {
 	fmt.Println()
 
 	return wtPath, true, nil
-}
-
-func copyFile(src, dst string) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	if info.IsDir() {
-		return fmt.Errorf("cannot copy directory: %s", src)
-	}
-
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close() //nolint:errcheck // best-effort close on read-only file
-
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode())
-	if err != nil {
-		return err
-	}
-	defer out.Close() //nolint:errcheck // closed explicitly below on success
-
-	if _, err = io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(dst)
-		return err
-	}
-	return out.Sync()
 }

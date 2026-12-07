@@ -87,6 +87,9 @@ We call the `git` CLI via `exec.Command`. go-git has poor worktree support and d
 ### Removing a worktree happens in one place
 `close`, `prune` and the dashboard's close all call `closeWorktree` (close.go): `pre_close` hooks, the removal, `post_close` hooks, then the branch delete. Pass `quiet` from a TUI, which owns the screen. Add remove-time behaviour there, not in each caller.
 
+### `wt move` carries changes in a stash
+`move` stashes in the source (`stash push -u`) and applies that stash, by commit, in the target: the stash ref is shared by all worktrees, and git merges the changes into the target's version of each file. Don't go back to copying files; whole-file copies overwrite the target's commits and mishandle symlinks and modes. Before stashing it refuses a worktree that is mid-rebase or mid-merge (`checkMovable`) and asks, via `ConfirmDiscard`, about paths the target has its own uncommitted version of (`moveClashes`): git half-applies a stash whose untracked file already exists. It only drops the stash it made (`dropStash` checks the commit), and on a conflict keeps it as a backup.
+
 ### Hooks come only from global config
 `[hooks]` run without being asked for, so `config.Load` drops them from a repo's `.wt.toml` (sets `RepoHooksIgnored`, and `warnRepoHooks` says so). Never let repo-local config run commands implicitly; `[init] commands` are fine because the user runs `wt init` or passes `-i`.
 

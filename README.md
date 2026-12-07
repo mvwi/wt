@@ -76,7 +76,7 @@ You've been coding for 20 minutes before realizing you're on `main`. Or you star
 wt move new-feature            # Moves all uncommitted changes to another worktree
 ```
 
-If the target doesn't exist, `wt move` offers to create it. It detects conflicts with files already modified in the target, cleans up the source after a successful move, and creates any missing directories. The manual alternative — copying files, checking for conflicts, running `git checkout .` and `git clean` — is tedious and error-prone.
+If the target doesn't exist, `wt move` offers to create it. The changes travel in a git stash, so they merge into the target's version of each file: symlinks, file modes, renames and deletions all arrive as they were. It asks before overwriting the target's own uncommitted changes to the same files. If the target's commits clash with yours, the files get conflict markers to resolve there, the stash is kept as a backup, and `wt move` exits 1. It refuses to move into or out of a worktree that is mid-rebase or mid-merge.
 
 </details>
 

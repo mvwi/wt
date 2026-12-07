@@ -91,6 +91,11 @@ func runRebaseWith(opts rebaseOpts) error {
 	if branch == "HEAD" {
 		return fmt.Errorf("HEAD is detached, so there is no branch to rebase\n   Check out a branch first: git switch <branch>")
 	}
+	// The stash and the rebase both drop a merge, cherry-pick or revert
+	// that is resolved but not yet committed.
+	if err := checkMovable("", nil, "this worktree"); err != nil {
+		return err
+	}
 
 	// Base branch: fast-forward
 	if ctx.isBaseBranch(branch) {
@@ -411,6 +416,13 @@ func rebaseAll(ctx *cmdContext) error {
 		if err != nil || ab.Behind == 0 {
 			fmt.Printf("%s\n", ui.Green("✓ up to date"))
 			uptodate++
+			continue
+		}
+
+		// Checked last so up-to-date worktrees don't pay for it.
+		if checkMovable(wt.Path, nil, short) != nil {
+			fmt.Printf("%s\n", ui.Yellow("⚠ merge, cherry-pick or revert in progress (skipped)"))
+			skipped++
 			continue
 		}
 

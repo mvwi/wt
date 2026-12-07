@@ -258,3 +258,30 @@ func TestRebaseLeavesDetachedHeadAlone(t *testing.T) {
 		t.Fatal("rebase --all did not rebase the other worktree")
 	}
 }
+
+// A merge that is resolved but not committed lives in MERGE_HEAD. A rebase
+// (or the stash before it) drops that, and the merge comes back as a plain
+// commit or not at all.
+func TestRebaseRefusesWorktreeMidMerge(t *testing.T) {
+	a, b, run, advance := rebaseRepo(t)
+	run(b, "commit", "-q", "--allow-empty", "-m", "b work")
+	run(a, "merge", "-q", "--no-commit", "--no-ff", "me/b")
+	advance()
+	midMerge := func() bool {
+		return git.RunSilentIn(a, "rev-parse", "--verify", "--quiet", "MERGE_HEAD") == nil
+	}
+
+	if err := runRebaseWith(rebaseOpts{}); err == nil {
+		t.Fatal("rebase of a worktree in mid-merge returned nil")
+	}
+	if !midMerge() {
+		t.Fatal("rebase threw away the merge in progress")
+	}
+
+	if err := runRebaseWith(rebaseOpts{all: true}); err != nil {
+		t.Fatalf("rebase --all = %v", err)
+	}
+	if !midMerge() {
+		t.Fatal("rebase --all threw away the merge in progress")
+	}
+}

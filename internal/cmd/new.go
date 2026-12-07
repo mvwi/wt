@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -250,7 +251,7 @@ func createWorktreeFromRemote(ctx *cmdContext, name, remoteBranch string, pr int
 	if git.BranchExists(localBranch) {
 		err = git.AddWorktreeFromExisting(wtPath, localBranch)
 	} else {
-		err = git.AddWorktree(wtPath, localBranch, remoteRef)
+		err = addBranchWorktree(wtPath, localBranch, remoteRef)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to create worktree: %w", err)
@@ -261,6 +262,21 @@ func createWorktreeFromRemote(ctx *cmdContext, name, remoteBranch string, pr int
 	fmt.Println()
 
 	return finishCreate(ctx, name, wtPath, localBranch, pr)
+}
+
+// addBranchWorktree creates branch at base in a new worktree at path. Callers
+// check that the branch does not exist yet. git makes the branch before it
+// finds that it cannot make the worktree (the path is taken, say), so on
+// failure this deletes a branch no worktree holds, and the empty parent dir.
+func addBranchWorktree(path, branch, base string) error {
+	err := git.AddWorktree(path, branch, base)
+	if err != nil {
+		if git.BranchExists(branch) && worktreeForBranch(branch) == "" {
+			_ = git.DeleteBranch(branch)
+		}
+		_ = os.Remove(filepath.Dir(path)) // only goes if empty
+	}
+	return err
 }
 
 // finishCreate runs the steps that follow a new worktree: finishNew (init,
@@ -357,7 +373,7 @@ func newFromBase(ctx *cmdContext, name string) error {
 		ui.Warn("Fetch failed: %v", err)
 	}
 
-	if err := git.AddWorktree(wtPath, branch, ctx.baseRef()); err != nil {
+	if err := addBranchWorktree(wtPath, branch, ctx.baseRef()); err != nil {
 		return fmt.Errorf("failed to create worktree: %w", err)
 	}
 

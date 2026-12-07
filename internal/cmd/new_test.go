@@ -61,3 +61,16 @@ func TestNewFailureLeavesNoBranch(t *testing.T) {
 		t.Fatalf("retry failed: %v", err)
 	}
 }
+
+// `wt pull upstream/x` must start from upstream/x, not origin/upstream/x.
+func TestCreateFromOtherRemote(t *testing.T) {
+	ctx, run := newRepo(t)
+	run("update-ref", "refs/remotes/upstream/topic", "HEAD")
+
+	if err := createWorktreeFromRemote(ctx, "topic", "upstream/topic", 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := worktreeForBranch("topic"); got != ctx.worktreePath("topic") {
+		t.Errorf("branch topic is checked out at %q, want %q", got, ctx.worktreePath("topic"))
+	}
+}

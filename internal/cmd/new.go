@@ -236,6 +236,12 @@ func createWorktreeFromRemote(ctx *cmdContext, name, remoteBranch string, pr int
 
 	localBranch := strings.TrimPrefix(remoteBranch, ctx.Config.Remote+"/")
 	remoteRef := ctx.Config.Remote + "/" + localBranch
+	if localBranch == remoteBranch && !git.BranchExists(remoteBranch) && git.RemoteBranchExists(remoteBranch) {
+		// A branch on another remote, such as "upstream/x": start from that ref.
+		// shortcut: takes the remote's name to end at the first "/"; list `git remote` if one ever has a slash.
+		_, localBranch, _ = strings.Cut(remoteBranch, "/")
+		remoteRef = remoteBranch
+	}
 
 	if path := worktreeForBranch(localBranch); path != "" {
 		short := ctx.shortName(path)

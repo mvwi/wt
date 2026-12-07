@@ -103,9 +103,10 @@ With `local_base = true`, `ctx.baseRef()` returns the local base branch (`main`)
 `close`, `prune` and the dashboard ask before losing commits counted by `git.UnsavedCountIn(path, ctx.baseRef())`: commits on neither the trunk nor the upstream. Don't use `UnpushedCountIn` for this: it is 0 for a branch with no upstream. Label the count with `ctx.unsavedLabel()` ("unlanded" with local_base, else "unpushed").
 
 ### Scale: hundreds of worktrees, agents committing in them
-Anything that looks at every worktree must hold up at 200 of them without costing a small workspace anything. Three rules:
+Anything that looks at every worktree must hold up at 200 of them without costing a small workspace anything. The rules:
 - Per-worktree git calls run through `forEachParallel` (list.go), each writing only its own slot so rows keep worktree order. Never loop over worktrees spawning git serially.
 - Facts about branches come from one call for all of them: `git.BranchStats` gives ahead/behind and commit time via `for-each-ref`. It errors on git older than 2.41 or a base that doesn't resolve, and it describes branch tips, so `collectWorktreeInfos` falls back to the per-worktree calls then and for a detached HEAD.
+- A repo with no commit-graph makes that one call walk all history (about 1s per 300k commits). When it runs past `slowBatch` and `git.HasCommitGraph()` is false, `batchTooSlow` (list.go) sends later calls in the process to the per-worktree path, and `wt list` prints a tip to write the graph. Don't skip the batch just because the graph is missing: in a small repo the batch is still the fast path.
 - `git status` goes through `statusArgs` (status.go), which passes `--no-optional-locks`. Plain status takes `index.lock`, and a wt command reading a worktree would make a commit running there fail.
 - GitHub quota is spent per branch (`github.SearchCount` searches per PR state), so anything that polls must scale its interval with it. The dashboard holds PR data in `dashPRs` (dash.go): every tick for a workspace that fits one search, less often as branches grow, with a new branch looked up alone right away. Don't call `fetchPRData` from a refresh loop directly.
 

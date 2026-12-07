@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mvwi/wt/internal/git"
@@ -165,6 +167,15 @@ func forEachParallel(n int, fn func(i int)) {
 	wg.Wait()
 }
 
+// slowBatch is how long git.BranchStats may take before we check why.
+var slowBatch = 300 * time.Millisecond
+
+// batchTooSlow is set once the batch call ran slow in a repo with no
+// commit-graph. Without one git walks all history for %(ahead-behind), which
+// costs about a second per 300k commits however close the branches are, so
+// later refreshes in this process ask each worktree instead.
+var batchTooSlow atomic.Bool
+
 // collectWorktreeInfos gathers branch/status data for all worktrees.
 func collectWorktreeInfos(ctx *cmdContext, cwd string, worktrees []git.Worktree) ([]worktreeInfo, []string) {
 	infos := make([]worktreeInfo, len(worktrees))
@@ -181,7 +192,14 @@ func collectWorktreeInfos(ctx *cmdContext, cwd string, worktrees []git.Worktree)
 	statsDone := make(chan struct{})
 	go func() {
 		defer close(statsDone)
+		if batchTooSlow.Load() {
+			return
+		}
+		start := time.Now()
 		stats, _ = git.BranchStats(ctx.baseRef(), batch)
+		if time.Since(start) > slowBatch && !git.HasCommitGraph() {
+			batchTooSlow.Store(true)
+		}
 	}()
 
 	forEachParallel(len(worktrees), func(i int) {
@@ -595,6 +613,9 @@ func runListTerminal(ctx *cmdContext, cwd string, worktrees []git.Worktree) erro
 
 	if hasStale {
 		fmt.Printf("  %s\n", ui.Yellow("Tip: run 'wt prune' to clean up stale worktrees"))
+	}
+	if batchTooSlow.Load() {
+		fmt.Printf("  %s\n", ui.Yellow("Tip: run 'git commit-graph write --reachable' to make wt faster in this repo"))
 	}
 
 	fmt.Println()

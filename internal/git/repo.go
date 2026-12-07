@@ -2,6 +2,7 @@ package git
 
 import (
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -58,6 +59,19 @@ func FetchAll(remote string) error {
 }
 
 // isDir returns true if the path exists and is a directory.
+// HasCommitGraph reports whether the repo has a commit-graph file, which lets
+// git count ahead/behind without opening every commit. A graph in an
+// alternate object store is not seen.
+func HasCommitGraph() bool {
+	out, err := Run("rev-parse",
+		"--git-path", "objects/info/commit-graph",
+		"--git-path", "objects/info/commit-graphs/commit-graph-chain")
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(strings.Split(out, "\n"), fileExists)
+}
+
 func isDir(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()

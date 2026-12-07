@@ -170,6 +170,28 @@ func TestCollectWorktreeInfos(t *testing.T) {
 
 	t.Run("batched", func(t *testing.T) { check(t, 1) })
 
+	// A slow batch call in a repo with no commit-graph switches later calls
+	// to the per-worktree path; with a graph, slowness changes nothing.
+	t.Run("slow batch", func(t *testing.T) {
+		old := slowBatch
+		slowBatch = 0
+		t.Cleanup(func() { slowBatch = old; batchTooSlow.Store(false) })
+
+		runIn(main, "commit-graph", "write", "--reachable")
+		check(t, 1)
+		if !git.HasCommitGraph() || batchTooSlow.Load() {
+			t.Fatalf("with a commit-graph: HasCommitGraph=%v batchTooSlow=%v", git.HasCommitGraph(), batchTooSlow.Load())
+		}
+		if err := os.RemoveAll(filepath.Join(main, ".git", "objects", "info")); err != nil {
+			t.Fatal(err)
+		}
+		check(t, 1)
+		if !batchTooSlow.Load() {
+			t.Fatal("a slow batch with no commit-graph should set batchTooSlow")
+		}
+		check(t, 1) // now from the per-worktree calls
+	})
+
 	// origin/main doesn't exist here, so the batch call fails and every row
 	// falls back to asking its own worktree, as it did before the batch.
 	t.Run("base does not resolve", func(t *testing.T) {

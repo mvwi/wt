@@ -389,6 +389,8 @@ Run `wt <command> --help` for detailed usage of any command.
 
 `wt` checks for new versions once daily and shows a notification when an update is available.
 
+In a very large repo with no commit-graph, `wt list` runs slowly and prints a tip to write one: `git commit-graph write --reachable`.
+
 ## License
 
 MIT

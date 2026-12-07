@@ -33,8 +33,16 @@ func StashRestore(stash string) error {
 	if stashIndex(stash) < 0 {
 		return ErrStashGone
 	}
-	if _, err := Run("stash", "apply", stash); err != nil {
-		return err
+	// --index keeps staged changes staged. Git refuses it, before touching
+	// the tree, when the staged part no longer applies; a plain apply then
+	// still brings the changes back, unstaged.
+	if _, err := Run("stash", "apply", "--index", stash); err != nil {
+		if HasChanges() {
+			return err
+		}
+		if _, err := Run("stash", "apply", stash); err != nil {
+			return err
+		}
 	}
 	if n := stashIndex(stash); n >= 0 {
 		_ = RunSilent("stash", "drop", "-q", fmt.Sprintf("stash@{%d}", n))

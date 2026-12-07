@@ -15,7 +15,7 @@ func rebaseRepo(t *testing.T) (a, b string, run func(dir string, args ...string)
 	t.Helper()
 	main, run := guardRepo(t)
 	run(main, "config", "user.email", "t@t")
-	writeFiles(t, main, map[string]string{"f.txt": "a\nb\nc\n", "other.txt": "x\n"})
+	writeFiles(t, main, map[string]string{"f.txt": "a\nb\nc\nd\ne\n", "other.txt": "x\n"})
 	run(main, "add", "-A")
 	run(main, "commit", "-q", "-m", "files")
 	run(main, "push", "-q", "origin", "main")
@@ -25,7 +25,7 @@ func rebaseRepo(t *testing.T) (a, b string, run func(dir string, args ...string)
 	run(main, "worktree", "add", "-q", "-b", "me/b", b, "main")
 	advance = func() {
 		t.Helper()
-		writeFiles(t, main, map[string]string{"f.txt": "a\nMAIN\nc\n", "main.txt": "m\n"})
+		writeFiles(t, main, map[string]string{"f.txt": "a\nMAIN\nc\nd\ne\n", "main.txt": "m\n"})
 		run(main, "add", "-A")
 		run(main, "commit", "-q", "-m", "main change")
 		run(main, "push", "-q", "origin", "main")
@@ -132,5 +132,41 @@ func TestRebaseAbortWithOldStateFileTouchesNoStash(t *testing.T) {
 	}
 	if stashCount(t, a) != 2 {
 		t.Fatal("--abort popped a stash it could not identify")
+	}
+}
+
+// What was staged before the rebase is staged after it.
+func TestRebaseKeepsStagedChangesStaged(t *testing.T) {
+	a, _, run, advance := rebaseRepo(t)
+	advance()
+	writeFiles(t, a, map[string]string{"other.txt": "x\nstaged\n"})
+	run(a, "add", "other.txt")
+	writeFiles(t, a, map[string]string{"other.txt": "x\nstaged\nunstaged\n"})
+
+	if err := runRebaseWith(rebaseOpts{}); err != nil {
+		t.Fatalf("rebase = %v", err)
+	}
+	if got := status(t, a); got != "MM other.txt" {
+		t.Fatalf("status after rebase = %q, want MM other.txt", got)
+	}
+}
+
+// When the rebase changed the lines that were staged, the index can't be put
+// back as it was; the changes still come back, unstaged.
+func TestRebaseRestoresChangesWhenIndexWontReapply(t *testing.T) {
+	a, _, run, advance := rebaseRepo(t)
+	advance()
+	writeFiles(t, a, map[string]string{"f.txt": "a\nb\nc\nSTAGED\ne\n"})
+	run(a, "add", "f.txt")
+	writeFiles(t, a, map[string]string{"f.txt": "a\nb\nc\nSTAGED\ne\nunstaged\n"})
+
+	if err := runRebaseWith(rebaseOpts{}); err != nil {
+		t.Fatalf("rebase = %v", err)
+	}
+	if got := readFile(t, filepath.Join(a, "f.txt")); got != "a\nMAIN\nc\nSTAGED\ne\nunstaged\n" {
+		t.Fatalf("f.txt = %q", got)
+	}
+	if got := status(t, a); got != " M f.txt" || stashCount(t, a) != 0 {
+		t.Fatalf("status = %q with %d stash(es), want  M f.txt and none", got, stashCount(t, a))
 	}
 }

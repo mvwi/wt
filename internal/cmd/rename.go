@@ -46,6 +46,10 @@ func runRename(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// Git detaches HEAD for the length of a rebase, so there is no branch to rename.
+	if rebasing, _ := git.RebaseStateIn(root); rebasing {
+		return fmt.Errorf("this worktree is in the middle of a rebase\n   Finish or abort it first")
+	}
 	currentBranch, err := git.CurrentBranch()
 	if err != nil {
 		return fmt.Errorf("not in a git repository or detached HEAD\n   Run this from inside a worktree")

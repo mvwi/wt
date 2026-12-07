@@ -120,3 +120,30 @@ func TestSwitchNoNameNoTerminalErrors(t *testing.T) {
 		t.Fatal("switch with no name and no terminal = nil, want an error")
 	}
 }
+
+// Switching to the worktree you are already in must leave "wt switch -"
+// pointing at the one you came from.
+func TestSwitchToSelfKeepsPrevious(t *testing.T) {
+	main, run := guardRepo(t)
+	a := filepath.Join(filepath.Dir(main), "wt-repo-a")
+	run(main, "worktree", "add", "-q", "-b", "me/a", a, "main")
+	t.Setenv("WT_CD_FILE", filepath.Join(t.TempDir(), "cd"))
+	ctx, err := newContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := finishSwitch(ctx, a, main); err != nil { // a → main
+		t.Fatal(err)
+	}
+	if err := finishSwitch(ctx, main, main); err != nil { // main → main
+		t.Fatal(err)
+	}
+	prev, err := prevWorktreePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(prev); string(got) != a {
+		t.Errorf("previous worktree = %q, want %q", got, a)
+	}
+}

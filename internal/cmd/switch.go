@@ -195,7 +195,10 @@ func switchByName(ctx *cmdContext, worktrees []git.Worktree, cwd, name string) e
 // finishSwitch records where we came from, hands target to the shell
 // wrapper, then prints the summary or JSON.
 func finishSwitch(ctx *cmdContext, cwd, target string) error {
-	savePreviousWorktree(cwd)
+	// Switching to the worktree we are in must not make "-" point at it.
+	if cwd != target && !isSubpath(cwd, target) {
+		savePreviousWorktree(cwd)
+	}
 	ui.PrintCdHint(target)
 	if jsonOut == nil {
 		showSwitchSummary(target, ctx)

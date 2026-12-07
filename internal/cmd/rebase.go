@@ -83,6 +83,15 @@ func runRebaseWith(opts rebaseOpts) error {
 		return rebaseAbort()
 	}
 
+	if inProgress, _ := git.IsRebaseInProgress(); inProgress {
+		return fmt.Errorf("rebase already in progress\n   Resolve conflicts and run: wt rebase --continue\n   Or abort with: wt rebase --abort")
+	}
+	// CurrentBranch reports a detached HEAD as "HEAD". Rebasing one moves
+	// HEAD off commits that no branch holds.
+	if branch == "HEAD" {
+		return fmt.Errorf("HEAD is detached, so there is no branch to rebase\n   Check out a branch first: git switch <branch>")
+	}
+
 	// Base branch: fast-forward
 	if ctx.isBaseBranch(branch) {
 		return rebaseBaseBranch(ctx, branch)
@@ -92,11 +101,6 @@ func runRebaseWith(opts rebaseOpts) error {
 }
 
 func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
-	inProgress, _ := git.IsRebaseInProgress()
-	if inProgress {
-		return fmt.Errorf("rebase already in progress\n   Resolve conflicts and run: wt rebase --continue\n   Or abort with: wt rebase --abort")
-	}
-
 	preRef, _ := git.RevParseHead()
 
 	fmt.Printf("Syncing branch: %s\n\n", branch)
@@ -387,6 +391,12 @@ func rebaseAll(ctx *cmdContext) error {
 		// throw away the rebase already under way.
 		if inProgress, _ := git.RebaseStateIn(wt.Path); inProgress {
 			fmt.Printf("%s\n", ui.Yellow("⚠ rebase in progress (skipped)"))
+			skipped++
+			continue
+		}
+
+		if branch == "HEAD" {
+			fmt.Printf("%s\n", ui.Yellow("⚠ detached HEAD (skipped)"))
 			skipped++
 			continue
 		}

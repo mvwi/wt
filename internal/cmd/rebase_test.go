@@ -222,3 +222,39 @@ func TestRebaseThatCannotStartRestoresStash(t *testing.T) {
 		})
 	}
 }
+
+func headOf(t *testing.T, dir string) string {
+	t.Helper()
+	head, err := git.RevParseHeadIn(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head
+}
+
+// A detached HEAD has no branch to rebase: moving it would leave its commits
+// reachable from nothing.
+func TestRebaseLeavesDetachedHeadAlone(t *testing.T) {
+	a, b, run, advance := rebaseRepo(t)
+	run(a, "checkout", "-q", "--detach")
+	run(a, "commit", "-q", "--allow-empty", "-m", "detached work")
+	advance()
+	before := headOf(t, a)
+
+	if err := runRebaseWith(rebaseOpts{}); err == nil {
+		t.Fatal("rebase of a detached HEAD returned nil")
+	}
+	if headOf(t, a) != before {
+		t.Fatal("rebase moved a detached HEAD")
+	}
+
+	if err := runRebaseWith(rebaseOpts{all: true}); err != nil {
+		t.Fatalf("rebase --all = %v", err)
+	}
+	if headOf(t, a) != before {
+		t.Fatal("rebase --all moved a detached HEAD")
+	}
+	if !fileExists(filepath.Join(b, "main.txt")) {
+		t.Fatal("rebase --all did not rebase the other worktree")
+	}
+}

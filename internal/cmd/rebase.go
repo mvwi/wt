@@ -282,10 +282,7 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 }
 
 func rebaseContinue(ctx *cmdContext) error {
-	if !git.StateFileExists(stateFileName) {
-		return fmt.Errorf("no rebase in progress\n   Start one with: wt rebase")
-	}
-
+	// No state file means a rebase started with plain git: nothing stashed.
 	stash, preRef := parseRebaseState()
 
 	inProgress, _ := git.IsRebaseInProgress()
@@ -293,8 +290,10 @@ func rebaseContinue(ctx *cmdContext) error {
 		// The rebase ended outside wt (e.g. plain `git rebase --continue`),
 		// and the tree may have moved on since: leave the stash alone.
 		git.RemoveStateFile(stateFileName)
-		if stash != "" {
+		if stash == legacyStash {
 			ui.Warn("wt stashed your changes before that rebase. Check `git stash list` for \"wt rebase: auto-stash\".")
+		} else if stash != "" {
+			ui.Warn("wt stashed your changes before that rebase. If they are not back yet: git stash apply %.7s", stash)
 		}
 		return fmt.Errorf("no rebase in progress\n   Start one with: wt rebase")
 	}

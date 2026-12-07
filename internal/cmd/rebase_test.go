@@ -285,3 +285,26 @@ func TestRebaseRefusesWorktreeMidMerge(t *testing.T) {
 		t.Fatal("rebase --all threw away the merge in progress")
 	}
 }
+
+// A rebase started with plain git has no wt state file. `wt rebase` sends
+// the user to --continue, so --continue must take it.
+func TestRebaseContinueTakesRebaseStartedByGit(t *testing.T) {
+	a, _, run, advance := rebaseRepo(t)
+	advance()
+	writeFiles(t, a, map[string]string{"f.txt": "a\nFEAT\nc\nd\ne\n"})
+	run(a, "commit", "-q", "-am", "feat")
+	run(a, "fetch", "-q", "origin", "main")
+	_ = git.RunSilentIn(a, "rebase", "origin/main") // stops on the conflict
+	if busy, _ := git.RebaseStateIn(a); !busy {
+		t.Fatal("git rebase did not pause on the conflict")
+	}
+
+	writeFiles(t, a, map[string]string{"f.txt": "a\nMAIN\nFEAT\nc\nd\ne\n"})
+	run(a, "add", "f.txt")
+	if err := runRebaseWith(rebaseOpts{continueRebase: true}); err != nil {
+		t.Fatalf("rebase --continue = %v", err)
+	}
+	if busy, _ := git.RebaseStateIn(a); busy {
+		t.Fatal("rebase still under way after --continue")
+	}
+}

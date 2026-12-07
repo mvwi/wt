@@ -170,3 +170,21 @@ func TestRebaseRestoresChangesWhenIndexWontReapply(t *testing.T) {
 		t.Fatalf("status = %q with %d stash(es), want  M f.txt and none", got, stashCount(t, a))
 	}
 }
+
+// The rebase brought in main.txt, so the stashed untracked main.txt can't
+// come back. That must not read as success, and the stash must survive.
+func TestRebaseFailsWhenStashWontRestore(t *testing.T) {
+	a, _, _, advance := rebaseRepo(t)
+	advance()
+	writeFiles(t, a, map[string]string{"main.txt": "mine\n"})
+
+	if err := runRebaseWith(rebaseOpts{}); err == nil {
+		t.Fatal("rebase returned nil though the stash was not restored")
+	}
+	if stashCount(t, a) != 1 {
+		t.Fatal("the stash holding the user's changes is gone")
+	}
+	if git.StateFileExists(stateFileName) {
+		t.Fatal("state file left behind after the rebase finished")
+	}
+}

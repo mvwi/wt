@@ -120,7 +120,7 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 
 	// Fetch base branch
 	if err := ctx.fetchBase(true); err != nil {
-		restoreStash(stash)
+		_ = restoreStash(stash)
 		git.RemoveStateFile(stateFileName)
 		return fmt.Errorf("failed to fetch from remote: %w", err)
 	}
@@ -128,8 +128,10 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 	// Check if up to date
 	ab, err := git.GetAheadBehind(ctx.baseRef())
 	if err == nil && ab.Behind == 0 {
-		restoreStash(stash)
 		git.RemoveStateFile(stateFileName)
+		if err := restoreStash(stash); err != nil {
+			return err
+		}
 		ui.Success("Already up to date with %s", ctx.Config.BaseBranch)
 		return nil
 	}
@@ -144,8 +146,10 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 		}
 		fmt.Println()
 		if !ui.Confirm("Conflicts are possible. Continue?", true) {
-			restoreStash(stash)
 			git.RemoveStateFile(stateFileName)
+			if err := restoreStash(stash); err != nil {
+				return err
+			}
 			fmt.Println("Cancelled")
 			return nil
 		}
@@ -174,8 +178,10 @@ func rebaseFeatureBranch(ctx *cmdContext, branch string) error {
 		return errSilent // exit 1 so scripts don't read a paused rebase as success
 	}
 
-	restoreStash(stash)
 	git.RemoveStateFile(stateFileName)
+	if err := restoreStash(stash); err != nil {
+		return err
+	}
 	autoInstallIfNeeded(ctx, preRef)
 	fmt.Println()
 	ui.Success("Synced with %s", ctx.Config.BaseBranch)
@@ -210,7 +216,7 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 	spin := ui.NewSpinner(fmt.Sprintf("Fetching %s/%s", ctx.Config.Remote, branch))
 	if err := git.Fetch(ctx.Config.Remote, branch); err != nil {
 		spin.Stop()
-		restoreStash(stash)
+		_ = restoreStash(stash)
 		return fmt.Errorf("failed to fetch from remote: %w", err)
 	}
 
@@ -219,7 +225,9 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 	remoteRef := ctx.Config.Remote + "/" + branch
 	ab, _ := git.GetAheadBehind(remoteRef)
 	if ab.Behind == 0 {
-		restoreStash(stash)
+		if err := restoreStash(stash); err != nil {
+			return err
+		}
 		if ctx.Config.IsLocalBase() && ab.Ahead > 0 {
 			ui.Success("Nothing to pull; %s has %d unpushed commit(s)", branch, ab.Ahead)
 			return nil
@@ -230,11 +238,13 @@ func rebaseBaseBranch(ctx *cmdContext, branch string) error {
 
 	fmt.Printf("Fast-forwarding (%d commit(s) behind)...\n", ab.Behind)
 	if _, err := git.MergeFF(remoteRef); err != nil {
-		restoreStash(stash)
+		_ = restoreStash(stash)
 		return fmt.Errorf("cannot fast-forward %s: %w", branch, err)
 	}
 
-	restoreStash(stash)
+	if err := restoreStash(stash); err != nil {
+		return err
+	}
 	autoInstallIfNeeded(ctx, preRef)
 	fmt.Println()
 	ui.Success("%s synced!", branch)
@@ -266,8 +276,10 @@ func rebaseContinue(ctx *cmdContext) error {
 		fmt.Printf("  %s\n", ui.Cyan("wt rebase --continue"))
 		return errSilent
 	}
-	restoreStash(stash)
 	git.RemoveStateFile(stateFileName)
+	if err := restoreStash(stash); err != nil {
+		return err
+	}
 
 	if preRef != "" {
 		autoInstallIfNeeded(ctx, preRef)
@@ -294,8 +306,10 @@ func rebaseAbort() error {
 
 	if hasState {
 		stash, _ := parseRebaseState()
-		restoreStash(stash)
 		git.RemoveStateFile(stateFileName)
+		if err := restoreStash(stash); err != nil {
+			return err
+		}
 	}
 
 	ui.Success("Rebase aborted")
@@ -440,21 +454,28 @@ func parseRebaseState() (stash, preRef string) {
 }
 
 // restoreStash puts back the stash wt made, by commit: the stash list is
-// shared by every worktree, so the newest entry may be someone else's.
-func restoreStash(stash string) {
+// shared by every worktree, so the newest entry may be someone else's. When
+// git can't put it back the stash stays, and the error (already printed)
+// makes the command exit non-zero.
+func restoreStash(stash string) error {
 	switch {
 	case stash == "":
-		return
+		return nil
 	case stash == legacyStash:
 		ui.Warn("An older wt stashed your changes before this rebase. Find them in `git stash list` as \"wt rebase: auto-stash\".")
-		return
+		return nil
 	}
 	fmt.Println("Restoring stashed changes…")
-	if err := git.StashRestore(stash); errors.Is(err, git.ErrStashGone) {
+	err := git.StashRestore(stash)
+	if errors.Is(err, git.ErrStashGone) {
 		ui.Warn("The stash wt made (%.7s) is gone from the stash list: nothing to restore", stash)
-	} else if err != nil {
-		ui.Warn("Failed to restore your stashed changes: %v\n   They are still in the stash. Restore them with: git stash apply %.7s", err, stash)
+		return nil
 	}
+	if err != nil {
+		ui.Error("Failed to restore your stashed changes: %v\n   They are still in the stash. Restore them with: git stash apply %.7s", err, stash)
+		return errSilent
+	}
+	return nil
 }
 
 // lockfileChangedSuffix checks if a lockfile changed in a worktree between

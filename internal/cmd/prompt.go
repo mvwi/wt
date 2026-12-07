@@ -64,6 +64,12 @@ func promptSegment() string {
 		return ""
 	}
 	top, branch := lines[0], lines[2]
+	if branch == "HEAD" {
+		// Git detaches HEAD for the length of a rebase; keep the branch's PR.
+		if _, b := git.RebaseStateIn(""); b != "" {
+			branch = b
+		}
+	}
 	main := filepath.Dir(lines[1])
 	if top == main {
 		return ""

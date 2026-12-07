@@ -205,3 +205,42 @@ func TestCloseKeepsBaseBranch(t *testing.T) {
 		t.Error("close deleted the base branch")
 	}
 }
+
+// midRebase makes a worktree for me/a that is stopped in a conflicted rebase
+// onto origin/main, and returns its path.
+func midRebase(t *testing.T, main string, run func(dir string, args ...string)) string {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(main), "wt-repo", "a")
+	run(main, "worktree", "add", "-q", "-b", "me/a", path, "main")
+	for dir, text := range map[string]string{path: "mine", main: "theirs"} {
+		if err := os.WriteFile(filepath.Join(dir, "f"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(dir, "add", "f")
+		run(dir, "commit", "-q", "-m", text)
+	}
+	run(main, "push", "-q", "origin", "main")
+	_ = git.RebaseIn(path, "origin/main")
+	if rebasing, branch := git.RebaseStateIn(path); !rebasing || branch != "me/a" {
+		t.Fatalf("RebaseStateIn = %v, %q; want a rebase of me/a", rebasing, branch)
+	}
+	return path
+}
+
+// A mid-rebase worktree's branch still points at the pre-rebase commits, so
+// whoever removes the worktree, the branch stays.
+func TestCloseWorktreeKeepsMidRebaseBranch(t *testing.T) {
+	main, run := guardRepo(t)
+	path := midRebase(t, main, run)
+	ctx, err := newContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := closeWorktree(ctx, path, "me/a", true)
+	if err != nil || deleted {
+		t.Fatalf("closeWorktree = %v, %v; want false, nil", deleted, err)
+	}
+	if isDir(path) || !git.BranchExists("me/a") {
+		t.Error("want the worktree gone and the branch kept")
+	}
+}

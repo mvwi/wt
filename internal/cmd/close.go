@@ -180,7 +180,8 @@ func runClose(cmd *cobra.Command, args []string) error {
 // closeWorktree is the one way wt removes a worktree, shared by close, prune
 // and the dashboard: pre_close hooks, the removal, post_close hooks, then the
 // branch delete. A failing pre_close hook or removal is the error; later
-// failures only warn. quiet prints nothing, for the dashboard.
+// failures only warn. The branch of a mid-rebase worktree and the base branch
+// are kept. quiet prints nothing, for the dashboard.
 func closeWorktree(ctx *cmdContext, path, branch string, quiet bool) (branchDeleted bool, err error) {
 	hooks := ctx.Config.Hooks
 	var env []string
@@ -191,6 +192,8 @@ func closeWorktree(ctx *cmdContext, path, branch string, quiet bool) (branchDele
 	if err := runHooks("pre_close", hooks.PreClose, path, env, quiet); err != nil {
 		return false, fmt.Errorf("%w\n   Close cancelled", err)
 	}
+	// Ask before the removal: the rebase state goes away with the worktree.
+	rebasing, _ := git.RebaseStateIn(path)
 	if err := git.RemoveWorktree(path); err != nil {
 		return false, fmt.Errorf("failed to remove worktree: %w", err)
 	}
@@ -205,6 +208,13 @@ func closeWorktree(ctx *cmdContext, path, branch string, quiet bool) (branchDele
 	}
 	// The base branch can sit in a linked worktree. With local_base it is the
 	// trunk, and the guard counts nothing on it as unsaved.
+	if rebasing {
+		// The branch still points at the commits from before the rebase.
+		if !quiet {
+			ui.Warn("Kept branch %s: the worktree was mid-rebase", branch)
+		}
+		return false, nil
+	}
 	if ctx.isBaseBranch(branch) {
 		if !quiet {
 			ui.Warn("Kept branch %s: it is a base branch", branch)

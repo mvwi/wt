@@ -203,6 +203,14 @@ func closeWorktree(ctx *cmdContext, path, branch string, quiet bool) (branchDele
 	if git.RunSilentIn(main, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) != nil {
 		return false, nil
 	}
+	// The base branch can sit in a linked worktree. With local_base it is the
+	// trunk, and the guard counts nothing on it as unsaved.
+	if ctx.isBaseBranch(branch) {
+		if !quiet {
+			ui.Warn("Kept branch %s: it is a base branch", branch)
+		}
+		return false, nil
+	}
 	if _, err := git.RunIn(main, "branch", "-D", branch); err != nil {
 		if !quiet {
 			ui.Warn("Could not delete local branch %s: %v", branch, err)

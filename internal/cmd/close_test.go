@@ -177,3 +177,31 @@ func TestLocalBase(t *testing.T) {
 		t.Error("landed branch is still there")
 	}
 }
+
+// The base branch can be checked out in a linked worktree. Closing that
+// worktree must leave the branch: with local_base it is the trunk, and its
+// commits may exist nowhere else.
+func TestCloseKeepsBaseBranch(t *testing.T) {
+	main, run := guardRepo(t)
+	if err := os.WriteFile(filepath.Join(main, ".wt.toml"), []byte("local_base = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldYes := ui.YesFlag
+	ui.YesFlag = true
+	t.Cleanup(func() { ui.YesFlag = oldYes })
+
+	run(main, "checkout", "-q", "-b", "parked")
+	path := filepath.Join(filepath.Dir(main), "wt-repo", "trunk")
+	run(main, "worktree", "add", "-q", path, "main")
+	run(path, "commit", "-q", "--allow-empty", "-m", "trunk work, never pushed")
+
+	if err := runClose(closeCmd, []string{"trunk"}); err != nil {
+		t.Fatalf("close = %v, want nil", err)
+	}
+	if isDir(path) {
+		t.Error("worktree is still there")
+	}
+	if !git.BranchExists("main") {
+		t.Error("close deleted the base branch")
+	}
+}

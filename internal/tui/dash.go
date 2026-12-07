@@ -260,6 +260,8 @@ type dashModel struct {
 	filtering          bool                 // typing into the filter
 	showGraph          bool                 // the git graph above the table; d toggles
 	flashes            map[string]dashFlash // cells changed by the last refresh, keyed path|cell
+	waveFrame          int                  // frame of the loading wave
+	waving             bool                 // a waveTickMsg is scheduled
 	lastClick          dashClick
 	view               *dashView
 }
@@ -322,6 +324,9 @@ type dashCloseState struct {
 	phase  string // "closing", "done", "failed"
 	errMsg string
 }
+
+// loadingFlash is the footer note shown while the focused row's commits load.
+const loadingFlash = "commits still loading…"
 
 type tickMsg time.Time
 
@@ -443,8 +448,56 @@ func (m dashModel) dispatchDetail(force bool) tea.Cmd {
 	return fetchDetailCmd(m.fetchDetail, it)
 }
 
+// waveTickMsg moves the loading wave on a frame.
+type waveTickMsg struct{}
+
+func waveTickCmd() tea.Cmd {
+	return tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg { return waveTickMsg{} })
+}
+
+// loading reports whether a loading note is on screen. Background refreshes
+// of data already shown don't count: there the wave would redraw for nothing.
+func (m dashModel) loading() bool {
+	if m.flash == loadingFlash {
+		return true
+	}
+	if m.focus != focusCommits || m.fetchCommitDetail == nil {
+		return false
+	}
+	commits := m.focusedCommits()
+	if m.commitCursor < 0 || m.commitCursor >= len(commits) {
+		return false
+	}
+	_, cached := m.commitDetails[commits[m.commitCursor].Hash]
+	return !cached
+}
+
+// wave is the current frame of the loading animation, the same one CLI spinners draw.
+func (m dashModel) wave() string {
+	return dStyleCyan.Render(ui.WaveFrames[m.waveFrame%len(ui.WaveFrames)])
+}
+
+// Update starts the wave ticker whenever a load is under way; update does the rest.
 func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	nm, ok := next.(dashModel)
+	if !ok || nm.waving || !nm.loading() {
+		return next, cmd
+	}
+	nm.waving = true
+	return nm, tea.Batch(cmd, waveTickCmd())
+}
+
+func (m dashModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case waveTickMsg:
+		m.waveFrame++
+		if m.loading() {
+			return m, waveTickCmd()
+		}
+		m.waving = false
+		return m, nil
+
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -591,6 +644,9 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case detailLoadedMsg:
 		delete(m.detailLoading, msg.path)
+		if it, ok := m.current(); ok && msg.path == it.Path && m.flash == loadingFlash {
+			m.flash = ""
+		}
 		m.details[msg.path] = &dashDetailCache{data: cleanDetail(msg.data), err: msg.err}
 		// Clamp commit cursor if the refreshed commit list shrunk under our feet.
 		if it, ok := m.current(); ok && msg.path == it.Path {
@@ -832,7 +888,7 @@ func (m dashModel) toggleFocus() (tea.Model, tea.Cmd) {
 		if len(m.focusedCommits()) == 0 {
 			m.flash = "no commits on this branch yet"
 			if it, ok := m.current(); ok && m.detailLoading[it.Path] {
-				m.flash = "commits still loading…"
+				m.flash = loadingFlash
 			}
 			return m, nil
 		}
@@ -1451,6 +1507,9 @@ func (m dashModel) render() ([]string, map[int]string) {
 		if m.flash != "" {
 			status = dStyleYellow.Render(truncate(stripControl(m.flash), ruleWidth/2))
 		}
+		if m.flash == loadingFlash {
+			status = m.wave() + " " + status
+		}
 		for _, line := range layoutFooter(footerKeys(m), status, ruleWidth) {
 			footer = append(footer, "  "+line)
 		}
@@ -2034,7 +2093,7 @@ func (m dashModel) renderCommitDetail(width, maxLines int) string {
 	if !hasCache {
 		fmt.Fprintf(&b, "  %s    %s\n",
 			dStyleSection.Render("COMMIT"),
-			dStyleDim.Render("loading…"),
+			m.wave()+" "+dStyleDim.Render("loading…"),
 		)
 		return b.String()
 	}

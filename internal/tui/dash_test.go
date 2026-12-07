@@ -504,3 +504,42 @@ func TestStatusLineShowsPRAgeOnlyWhenSlower(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadingWaveRunsOnlyWhileShown(t *testing.T) {
+	m := prDash(t, 120, 30)
+	it, _ := m.current()
+
+	// A background refresh of the focused row shows no loading note: no ticker.
+	m.detailLoading[it.Path] = true
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = next.(dashModel)
+	if m.waving {
+		t.Fatalf("a refresh with nothing on screen should not start the wave")
+	}
+
+	m.flash = loadingFlash
+	next, cmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = next.(dashModel)
+	if !m.waving || cmd == nil {
+		t.Fatalf("a loading note should start the wave ticker")
+	}
+	before := m.wave()
+	next, _ = m.Update(waveTickMsg{})
+	m = next.(dashModel)
+	if m.wave() == before || !strings.Contains(plain(m.View().Content), loadingFlash) {
+		t.Errorf("tick should advance the wave and keep the note")
+	}
+
+	// Another row's detail arriving leaves the note; the focused row's clears it.
+	next, _ = m.Update(detailLoadedMsg{path: "/elsewhere"})
+	m = next.(dashModel)
+	if m.flash != loadingFlash {
+		t.Errorf("another row's detail cleared the note")
+	}
+	next, _ = m.Update(detailLoadedMsg{path: it.Path})
+	next, cmd = next.(dashModel).Update(waveTickMsg{})
+	m = next.(dashModel)
+	if m.waving || cmd != nil || m.flash != "" {
+		t.Errorf("wave should stop and the note clear once loading ends: waving=%v flash=%q", m.waving, m.flash)
+	}
+}

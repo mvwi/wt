@@ -14,8 +14,8 @@ type Spinner struct {
 	once    sync.Once
 }
 
-// Wave frames: 3 bars that rise and fall in sequence.
-var waveFrames = []string{
+// WaveFrames are 3 bars that rise and fall in sequence; the dashboard uses them too.
+var WaveFrames = []string{
 	"▃ ▁ ▃",
 	"▅ ▂ ▁",
 	"▇ ▅ ▂",
@@ -65,8 +65,8 @@ func newSpinner(formatted string) *Spinner {
 				fmt.Print("\r\033[K")
 				return
 			case <-ticker.C:
-				fmt.Printf("\r\033[K  %s %s", Cyan(waveFrames[frame]), formatted)
-				frame = (frame + 1) % len(waveFrames)
+				fmt.Printf("\r\033[K  %s %s", Cyan(WaveFrames[frame]), formatted)
+				frame = (frame + 1) % len(WaveFrames)
 			}
 		}
 	}()

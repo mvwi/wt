@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mvwi/wt/internal/git"
 	"github.com/mvwi/wt/internal/ui"
@@ -104,14 +105,37 @@ func expandVars(s string, vars map[string]string) string {
 }
 
 // worktreeIndex returns the index stored in gitDir, or stores the lowest
-// number no sibling worktree uses. The main worktree is always 0.
-// shortcut: two wt runs at the same moment can pick the same number.
+// number no sibling worktree uses. The main worktree is always 0. A lock file
+// in the common git dir keeps two wt runs from picking the same number.
 func worktreeIndex(gitDir string) (int, error) {
 	// Linked worktrees keep their git dir at <common>/worktrees/<id>.
 	if filepath.Base(filepath.Dir(gitDir)) != "worktrees" {
 		return 0, nil
 	}
 	own := filepath.Join(gitDir, indexFile)
+	if n, ok := readIndex(own); ok {
+		return n, nil
+	}
+	lock := filepath.Join(filepath.Dir(filepath.Dir(gitDir)), "wt-index.lock")
+	for {
+		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err == nil {
+			_ = f.Close()
+			defer os.Remove(lock) //nolint:errcheck // nothing to do if it is already gone
+			break
+		}
+		if !os.IsExist(err) {
+			return 0, err
+		}
+		// The lock is held for one directory scan, so an old one was left by
+		// a wt that was killed.
+		// shortcut: two waiters can both break a stale lock; fine unless wt gets killed here often.
+		if info, err := os.Stat(lock); err == nil && time.Since(info.ModTime()) > 5*time.Second {
+			_ = os.Remove(lock)
+			continue
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if n, ok := readIndex(own); ok {
 		return n, nil
 	}

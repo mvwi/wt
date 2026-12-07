@@ -3,7 +3,9 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -115,5 +117,34 @@ func TestHookEnv(t *testing.T) {
 	}
 	if fileExists(filepath.Join(dir, "never")) {
 		t.Error("hooks kept running after a failure")
+	}
+}
+
+// Agents create worktrees at the same moment; each must still get its own
+// index, or two dev servers get the same WT_PORT.
+func TestWorktreeIndexConcurrent(t *testing.T) {
+	common := t.TempDir()
+	const n = 40
+	got := make([]int, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		d := filepath.Join(common, "worktrees", strconv.Itoa(i))
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			var err error
+			if got[i], err = worktreeIndex(d); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	seen := map[int]bool{}
+	for _, idx := range got {
+		if seen[idx] {
+			t.Fatalf("index %d was given out twice: %v", idx, got)
+		}
+		seen[idx] = true
 	}
 }

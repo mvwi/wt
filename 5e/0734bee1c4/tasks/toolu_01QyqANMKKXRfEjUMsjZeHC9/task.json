@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01QyqANMKKXRfEjUMsjZeHC9",
+  "agent_id": "a555b84364f35879f",
+  "task_description": "Audit wt rebase",
+  "token_usage": {
+    "input_tokens": 78,
+    "cache_creation_tokens": 156700,
+    "cache_read_tokens": 4772758,
+    "output_tokens": 50359,
+    "api_call_count": 39
+  },
+  "started_at": "2026-12-07T07:32:19.920276-03:00",
+  "completed_at": "2026-12-07T10:03:40.015979-03:00"
+}

@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01GCtk9uAvDshxxBrK7YqgyK",
+  "agent_id": "aa0af77b17d74383c",
+  "task_description": "Audit wt read-only commands",
+  "token_usage": {
+    "input_tokens": 68,
+    "cache_creation_tokens": 151724,
+    "cache_read_tokens": 4055542,
+    "output_tokens": 34789,
+    "api_call_count": 34
+  },
+  "started_at": "2026-12-07T07:32:20.019916-03:00",
+  "completed_at": "2026-12-07T10:03:40.10062-03:00"
+}

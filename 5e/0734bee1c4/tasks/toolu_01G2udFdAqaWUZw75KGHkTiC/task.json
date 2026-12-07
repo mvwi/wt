@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01G2udFdAqaWUZw75KGHkTiC",
+  "agent_id": "a8e3fe3f54af40e59",
+  "task_description": "Audit wt prune",
+  "token_usage": {
+    "input_tokens": 48,
+    "cache_creation_tokens": 130882,
+    "cache_read_tokens": 2558286,
+    "output_tokens": 27493,
+    "api_call_count": 24
+  },
+  "started_at": "2026-12-07T07:32:19.91773-03:00",
+  "completed_at": "2026-12-07T10:03:39.99461-03:00"
+}

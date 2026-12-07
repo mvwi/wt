@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_014XyiQXybvxF5hvCyUyPWej",
+  "agent_id": "aa1d6d1202a44420c",
+  "task_description": "Audit wt close",
+  "token_usage": {
+    "input_tokens": 74,
+    "cache_creation_tokens": 159746,
+    "cache_read_tokens": 4605422,
+    "output_tokens": 47249,
+    "api_call_count": 37
+  },
+  "started_at": "2026-12-07T07:32:19.942732-03:00",
+  "completed_at": "2026-12-07T10:03:40.079766-03:00"
+}

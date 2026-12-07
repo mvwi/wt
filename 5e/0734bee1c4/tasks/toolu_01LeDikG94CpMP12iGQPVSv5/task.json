@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01LeDikG94CpMP12iGQPVSv5",
+  "agent_id": "a75c0a039d619dfc6",
+  "task_description": "Audit wt submit",
+  "token_usage": {
+    "input_tokens": 66,
+    "cache_creation_tokens": 137240,
+    "cache_read_tokens": 3715274,
+    "output_tokens": 34815,
+    "api_call_count": 33
+  },
+  "started_at": "2026-12-07T07:32:19.90103-03:00",
+  "completed_at": "2026-12-07T10:03:39.97647-03:00"
+}

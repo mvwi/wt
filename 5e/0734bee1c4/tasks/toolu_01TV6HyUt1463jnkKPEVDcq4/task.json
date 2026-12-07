@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01TV6HyUt1463jnkKPEVDcq4",
+  "agent_id": "aac99f5728904a69e",
+  "task_description": "Audit wt create flows",
+  "token_usage": {
+    "input_tokens": 58,
+    "cache_creation_tokens": 145430,
+    "cache_read_tokens": 3181711,
+    "output_tokens": 37949,
+    "api_call_count": 28
+  },
+  "started_at": "2026-12-07T07:32:19.926336-03:00",
+  "completed_at": "2026-12-07T10:03:40.034696-03:00"
+}

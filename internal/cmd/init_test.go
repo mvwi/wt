@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/mvwi/wt/internal/git"
 )
 
 func TestDetectInit(t *testing.T) {
@@ -354,5 +356,28 @@ func TestCopyDirRecursiveSkipsCheckouts(t *testing.T) {
 	}
 	if fileExists(filepath.Join(dst, "worktrees", "agent")) {
 		t.Error("a nested checkout was copied")
+	}
+}
+
+// A linked worktree inside the main checkout (.claude/worktrees/<agent>) is
+// a worktree, not "the main repo". The main checkout's own subdirectories
+// still are.
+func TestInitInNestedWorktree(t *testing.T) {
+	ctx, _ := initRepo(t)
+	nested := filepath.Join(ctx.MainWorktree, "nested", "wt")
+	if _, err := git.Run("worktree", "add", "-q", "-b", "me/nested", nested); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(nested)
+	if err := runInit(nil, nil); err != nil {
+		t.Fatalf("init in a nested worktree: %v", err)
+	}
+	if !fileExists(filepath.Join(nested, ".env")) {
+		t.Error(".env was not copied into the nested worktree")
+	}
+
+	t.Chdir(filepath.Join(ctx.MainWorktree, "nested"))
+	if err := runInit(nil, nil); err == nil {
+		t.Error("init ran in a subdirectory of the main checkout")
 	}
 }

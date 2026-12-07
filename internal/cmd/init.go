@@ -79,7 +79,8 @@ type initStep struct {
 
 func runInitIn(dir string, ctx *cmdContext) error {
 	// Check if we're in the main repo
-	if dir == ctx.MainWorktree || isSubpath(dir, ctx.MainWorktree) {
+	// dir is a worktree root, so a worktree nested in the main checkout passes.
+	if dir == ctx.MainWorktree {
 		return fmt.Errorf("you're in the main repo\n   Switch to a worktree first: wt switch <name>")
 	}
 

@@ -78,7 +78,7 @@ func runDash(cmd *cobra.Command, args []string) error {
 		// The removal is forced, so dirty/unpushed worktrees are removable
 		// from here. The dashboard already gates risky closes behind a
 		// confirmation prompt — by the time we get here, the user agreed.
-		_, err := closeWorktree(ctx, path, branch, true)
+		_, err := closeWorktree(ctx, path, branch, true, true)
 		return err
 	}
 

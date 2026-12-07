@@ -192,7 +192,7 @@ func runPrune(cmd *cobra.Command, args []string) error {
 		s := stale[i]
 		short := filepath.Base(s.Path)
 
-		if _, err := closeWorktree(ctx, s.Path, s.Branch, false); err != nil {
+		if _, err := closeWorktree(ctx, s.Path, s.Branch, false, false); err != nil {
 			fmt.Printf("  %s %s (failed: %s)\n", ui.Red(ui.Fail), short, firstLine(err.Error()))
 			continue
 		}

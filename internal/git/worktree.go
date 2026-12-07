@@ -80,11 +80,15 @@ func AddWorktreeFromExisting(path, branch string) error {
 	return err
 }
 
-// RemoveWorktree removes a worktree (force).
+// RemoveWorktree removes a worktree. Without force git refuses one that has
+// modified or untracked files, or submodules.
 // After removal, cleans up the parent directory if it's empty.
-func RemoveWorktree(path string) error {
-	_, err := Run("worktree", "remove", path, "--force")
-	if err != nil {
+func RemoveWorktree(path string, force bool) error {
+	args := []string{"worktree", "remove", path}
+	if force {
+		args = append(args, "--force")
+	}
+	if _, err := Run(args...); err != nil {
 		return err
 	}
 	// Clean up empty parent dir (e.g. wt-repo/ after last worktree removed).

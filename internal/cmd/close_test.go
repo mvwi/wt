@@ -44,7 +44,8 @@ func TestCloseWorktree(t *testing.T) {
 	ctx.Config.Hooks.PostClose = []string{`pwd > post`}
 
 	path := add("a")
-	deleted, err := closeWorktree(ctx, path, "me/a", true)
+	// discard: this repo has no origin/main, so every commit counts as unsaved.
+	deleted, err := closeWorktree(ctx, path, "me/a", true, true)
 	if err != nil || !deleted {
 		t.Fatalf("closeWorktree = %v, %v; want true, nil", deleted, err)
 	}
@@ -61,7 +62,7 @@ func TestCloseWorktree(t *testing.T) {
 	// A failing pre_close hook stops the close.
 	path = add("b")
 	ctx.Config.Hooks.PreClose = []string{"exit 1"}
-	if _, err := closeWorktree(ctx, path, "me/b", true); err == nil {
+	if _, err := closeWorktree(ctx, path, "me/b", false, true); err == nil {
 		t.Error("failing pre_close hook returned nil")
 	}
 	if !isDir(path) || !git.BranchExists("me/b") {
@@ -236,7 +237,8 @@ func TestCloseWorktreeKeepsMidRebaseBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deleted, err := closeWorktree(ctx, path, "me/a", true)
+	// discard: the stopped rebase leaves conflicts in the tree.
+	deleted, err := closeWorktree(ctx, path, "me/a", true, true)
 	if err != nil || deleted {
 		t.Fatalf("closeWorktree = %v, %v; want false, nil", deleted, err)
 	}
@@ -315,5 +317,52 @@ func TestCloseNamesTheBranch(t *testing.T) {
 	}
 	if isDir(path) || !git.BranchExists("me/a") {
 		t.Error("want the mid-rebase worktree gone and its branch kept")
+	}
+}
+
+// The guards run before the pre_close hooks, and an agent can commit in the
+// worktree meanwhile. Work that shows up after the guards must survive a
+// close that was never told to discard anything.
+func TestCloseKeepsWorkThatArrivesLate(t *testing.T) {
+	main, run := guardRepo(t)
+	oldYes := ui.YesFlag
+	ui.YesFlag = true
+	t.Cleanup(func() { ui.YesFlag = oldYes })
+
+	// The hook stands in for the agent: one commit, then (2nd run) a stray file.
+	hook := `git -c user.name=t -c user.email=t@t commit -q --allow-empty -m late; test ! -e "$WT_MAIN/dirty" || touch stray`
+	cfg := filepath.Join(filepath.Dir(main), ".config", "wt", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte("[hooks]\npre_close = ['''"+hook+"''']\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A tree that turned dirty: git refuses, nothing is removed.
+	path := filepath.Join(filepath.Dir(main), "wt-repo", "a")
+	run(main, "worktree", "add", "-q", "-b", "me/a", path, "origin/main")
+	if err := os.WriteFile(filepath.Join(main, "dirty"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runClose(closeCmd, []string{"a"}); err == nil {
+		t.Error("close of a worktree that turned dirty = nil, want an error")
+	}
+	if !isDir(path) || !git.BranchExists("me/a") {
+		t.Fatal("close removed a worktree that turned dirty after the guard")
+	}
+
+	// A late commit in a clean tree: the worktree goes, the branch stays.
+	for _, f := range []string{filepath.Join(main, "dirty"), filepath.Join(path, "stray")} {
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(path, "reset", "-q", "--hard", "origin/main")
+	if err := runClose(closeCmd, []string{"a"}); err != nil {
+		t.Fatalf("close = %v, want nil", err)
+	}
+	if isDir(path) || !git.BranchExists("me/a") {
+		t.Error("want the worktree gone and the branch with the late commit kept")
 	}
 }

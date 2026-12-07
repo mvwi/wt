@@ -126,10 +126,14 @@ func runClose(cmd *cobra.Command, args []string) error {
 		fmt.Println(short)
 		fmt.Println()
 	}
+	// discard is set once the user has agreed to lose work. Without it
+	// closeWorktree refuses work that shows up after these checks.
+	discard := closeForceFlag
 	if err != nil || len(changes) > 0 {
 		if ok, err := ui.ConfirmDiscard("Discard changes and close?", closeForceFlag); !ok {
 			return cancelled(err)
 		}
+		discard = true
 	}
 
 	// Safety: commits that exist only on this branch
@@ -143,6 +147,7 @@ func runClose(cmd *cobra.Command, args []string) error {
 		if ok, err := ui.ConfirmDiscard("Discard commits and close?", closeForceFlag); !ok {
 			return cancelled(err)
 		}
+		discard = true
 	}
 
 	// Safety: open PR
@@ -171,7 +176,7 @@ func runClose(cmd *cobra.Command, args []string) error {
 	// Check if we need to cd out before removal
 	needsCd := len(args) == 0 || cwd == targetPath || isSubpath(cwd, targetPath)
 
-	branchDeleted, err := closeWorktree(ctx, targetPath, targetBranch, false)
+	branchDeleted, err := closeWorktree(ctx, targetPath, targetBranch, discard, false)
 	if err != nil {
 		return err
 	}
@@ -207,7 +212,12 @@ func runClose(cmd *cobra.Command, args []string) error {
 // branch delete. A failing pre_close hook or removal is the error; later
 // failures only warn. The branch of a mid-rebase worktree and the base branch
 // are kept. quiet prints nothing, for the dashboard.
-func closeWorktree(ctx *cmdContext, path, branch string, quiet bool) (branchDeleted bool, err error) {
+//
+// discard says the user agreed to lose uncommitted changes or commits. The
+// caller's checks are old by the time the hooks have run, so without discard
+// git refuses a tree that is dirty now, and a branch that holds commits found
+// nowhere else is kept.
+func closeWorktree(ctx *cmdContext, path, branch string, discard, quiet bool) (branchDeleted bool, err error) {
 	hooks := ctx.Config.Hooks
 	var env []string
 	if len(hooks.PreClose)+len(hooks.PostClose) > 0 {
@@ -219,7 +229,16 @@ func closeWorktree(ctx *cmdContext, path, branch string, quiet bool) (branchDele
 	}
 	// Ask before the removal: the rebase state goes away with the worktree.
 	rebasing, _ := git.RebaseStateIn(path)
-	if err := git.RemoveWorktree(path); err != nil {
+	err = git.RemoveWorktree(path, discard)
+	if err != nil && !discard && strings.Contains(err.Error(), "containing submodules") {
+		// Git wants --force for any worktree with submodules, clean or not.
+		// shortcut: status then a forced remove leaves a gap of a few
+		// milliseconds; close it if git learns to remove these unforced.
+		if changes, statusErr := git.StatusPorcelainIn(path); statusErr == nil && len(changes) == 0 {
+			err = git.RemoveWorktree(path, true)
+		}
+	}
+	if err != nil {
 		return false, fmt.Errorf("failed to remove worktree: %w", err)
 	}
 	if err := runHooks("post_close", hooks.PostClose, ctx.MainWorktree, env, quiet); err != nil && !quiet {
@@ -231,18 +250,25 @@ func closeWorktree(ctx *cmdContext, path, branch string, quiet bool) (branchDele
 	if git.RunSilentIn(main, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) != nil {
 		return false, nil
 	}
-	// The base branch can sit in a linked worktree. With local_base it is the
-	// trunk, and the guard counts nothing on it as unsaved.
-	if rebasing {
+	keep := ""
+	switch {
+	case rebasing:
 		// The branch still points at the commits from before the rebase.
-		if !quiet {
-			ui.Warn("Kept branch %s: the worktree was mid-rebase", branch)
+		keep = "the worktree was mid-rebase"
+	case ctx.isBaseBranch(branch):
+		// The base branch can sit in a linked worktree. With local_base it is
+		// the trunk, and the guard counts nothing on it as unsaved.
+		keep = "it is a base branch"
+	case !discard:
+		if n, err := unsavedCount(main, branch, ctx.baseRef()); err != nil {
+			keep = "could not count its " + ctx.unsavedLabel() + " commits"
+		} else if n > 0 {
+			keep = fmt.Sprintf("it has %d %s commit(s)", n, ctx.unsavedLabel())
 		}
-		return false, nil
 	}
-	if ctx.isBaseBranch(branch) {
+	if keep != "" {
 		if !quiet {
-			ui.Warn("Kept branch %s: it is a base branch", branch)
+			ui.Warn("Kept branch %s: %s", branch, keep)
 		}
 		return false, nil
 	}

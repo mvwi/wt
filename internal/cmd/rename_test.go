@@ -74,3 +74,18 @@ func TestRenameRefusesMidRebase(t *testing.T) {
 		t.Error("the refused rename changed something")
 	}
 }
+
+// A name git rejects is refused with the name in the message, not with a
+// collision error about some other path.
+func TestRenameRefusesInvalidName(t *testing.T) {
+	_, feat, _ := renameRepo(t)
+	for _, name := range []string{"", "a b", "../x"} {
+		err := runRename(renameCmd, []string{name})
+		if err == nil || !strings.Contains(err.Error(), "invalid name") {
+			t.Errorf("rename %q = %v, want an invalid name error", name, err)
+		}
+	}
+	if !isDir(feat) || !git.BranchExists("t/feat") {
+		t.Error("a refused rename changed something")
+	}
+}

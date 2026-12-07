@@ -78,6 +78,9 @@ func runRename(cmd *cobra.Command, args []string) error {
 
 	newBranch := ctx.branchName(newName)
 	newPath := ctx.worktreePath(newName)
+	if !git.IsValidBranchName(newBranch) {
+		return fmt.Errorf("invalid name %q: %q is not a valid git branch name", newName, newBranch)
+	}
 
 	// Already correct?
 	if currentBranch == newBranch && root == newPath {

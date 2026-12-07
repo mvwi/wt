@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mvwi/wt/internal/git"
 	"github.com/mvwi/wt/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -61,11 +62,12 @@ func runInit(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	cwd, err := os.Getwd()
+	// The worktree root, not cwd: the user may be in a subdirectory.
+	root, err := git.TopLevel()
 	if err != nil {
-		return fmt.Errorf("cannot determine current directory: %w", err)
+		return err
 	}
-	return runInitIn(cwd, ctx)
+	return runInitIn(root, ctx)
 }
 
 // initStep records the outcome of a single initialization step.

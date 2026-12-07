@@ -264,3 +264,32 @@ func mkdir(t *testing.T, parts ...string) {
 		t.Fatal(err)
 	}
 }
+
+// initRepo is newRepo plus a linked worktree and a .env in the main worktree.
+func initRepo(t *testing.T) (ctx *cmdContext, wt string) {
+	t.Helper()
+	ctx, run := newRepo(t)
+	t.Setenv("HOME", t.TempDir()) // runInit loads the global config
+	t.Setenv("XDG_CONFIG_HOME", "")
+	wt = ctx.worktreePath("w")
+	run("worktree", "add", "-q", "-b", "me/w", wt)
+	writeFile(t, filepath.Join(ctx.MainWorktree, ".env"), "SECRET=1\n")
+	return ctx, wt
+}
+
+// `wt init` from a subdirectory sets up the worktree, not the subdirectory.
+func TestInitFromSubdirectory(t *testing.T) {
+	_, wt := initRepo(t)
+	mkdir(t, wt, "sub")
+	t.Chdir(filepath.Join(wt, "sub"))
+
+	if err := runInit(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !fileExists(filepath.Join(wt, ".env")) {
+		t.Error(".env is missing from the worktree root")
+	}
+	if fileExists(filepath.Join(wt, "sub", ".env")) {
+		t.Error(".env was copied into the subdirectory")
+	}
+}

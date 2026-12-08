@@ -1749,7 +1749,7 @@ var glyphHelp = []dashKey{
 	{"●", "current worktree", false},
 	{"▁▃▇", "commits a day, last two weeks", false},
 	{"Dirty N", "N changed files", false},
-	{"⇣N ⇡N", "commits behind / ahead of base", false},
+	{"⇣N ⇡N", "commits behind / ahead of base (base row: of its remote)", false},
 	{"✓", "in sync, approved, or checks pass", false},
 	{"✗", "changes requested or checks fail", false},
 	{"◐", "pending", false},
@@ -2036,7 +2036,8 @@ func (m dashModel) renderDetail(width, bodyMax int) string {
 	// extra git call needed) and renders only when nonzero so simple branches
 	// stay tidy. We also render when ahead=0 but behind>0, since "you're 2
 	// commits stale" is useful info even without a diff.
-	if d.Stats.Commits > 0 || d.Stats.Files > 0 || it.Behind > 0 {
+	// A base row's Behind counts against its remote, not the base.
+	if !it.IsBase && (d.Stats.Commits > 0 || d.Stats.Files > 0 || it.Behind > 0) {
 		fmt.Fprintf(&b, "\n  %s   %s\n",
 			dStyleSection.Render("CHANGES"),
 			buildStatsLine(d.Stats, it.Behind),
@@ -2551,7 +2552,7 @@ func renderCloseCell(p *dashCloseState, width int) string {
 }
 
 func buildSync(it DashItem) string {
-	if it.IsBase {
+	if it.IsBase && it.Behind == 0 && it.Ahead == 0 {
 		return dStyleDim.Render("—")
 	}
 	if it.Rebasing {

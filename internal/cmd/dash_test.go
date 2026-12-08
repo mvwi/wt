@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -157,4 +158,47 @@ func must2(t *testing.T, dir string, args ...string) string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// The dashboard fast-forwards a base worktree only when that is all it does:
+// clean, strictly behind, nothing under way.
+func TestAutoFastForwardBases(t *testing.T) {
+	main, run := guardRepo(t)
+	other := filepath.Join(filepath.Dir(main), "other")
+	run(filepath.Dir(main), "clone", "-q", filepath.Join(filepath.Dir(main), "remote.git"), other)
+	run(other, "commit", "-q", "--allow-empty", "-m", "upstream")
+	run(other, "push", "-q", "origin", "main")
+	run(main, "fetch", "-q", "origin")
+	remoteHead := headOf(t, other)
+
+	ctx, err := newContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFiles(t, main, map[string]string{"wip.txt": "x\n"})
+	before := headOf(t, main)
+	autoFastForwardBases(ctx)
+	if headOf(t, main) != before {
+		t.Fatal("fast-forwarded a dirty base worktree")
+	}
+
+	if err := os.Remove(filepath.Join(main, "wip.txt")); err != nil {
+		t.Fatal(err)
+	}
+	autoFastForwardBases(ctx)
+	if headOf(t, main) != remoteHead {
+		t.Fatal("clean base worktree behind its remote was not fast-forwarded")
+	}
+
+	// Diverged: a local commit and a new remote one. Leave it alone.
+	run(main, "commit", "-q", "--allow-empty", "-m", "local")
+	run(other, "commit", "-q", "--allow-empty", "-m", "upstream 2")
+	run(other, "push", "-q", "origin", "main")
+	run(main, "fetch", "-q", "origin")
+	before = headOf(t, main)
+	autoFastForwardBases(ctx)
+	if headOf(t, main) != before {
+		t.Fatal("moved a base worktree with commits of its own")
+	}
 }

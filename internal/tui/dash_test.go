@@ -543,3 +543,12 @@ func TestLoadingWaveRunsOnlyWhileShown(t *testing.T) {
 		t.Errorf("wave should stop and the note clear once loading ends: waving=%v flash=%q", m.waving, m.flash)
 	}
 }
+
+func TestBuildSyncBaseRow(t *testing.T) {
+	if got := ansi.Strip(buildSync(DashItem{IsBase: true})); got != "—" {
+		t.Errorf("base in sync with its remote = %q, want —", got)
+	}
+	if got := ansi.Strip(buildSync(DashItem{IsBase: true, Behind: 3})); got != "⇣3" {
+		t.Errorf("base behind its remote = %q, want ⇣3", got)
+	}
+}

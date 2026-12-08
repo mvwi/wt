@@ -29,6 +29,11 @@ Git state refreshes every 15 seconds. PR status does too in a small
 workspace; with many branches it refreshes less often to stay within
 GitHub's API limits, and the footer shows how old it is.
 
+Every 2 minutes it fetches the base branch, then fast-forwards each
+base-branch worktree that is behind its remote, clean, has no commits of
+its own and has no rebase, merge, cherry-pick or revert under way. The base
+row shows ⇣N while it is behind.
+
 For one-shot or scripted output, use 'wt list' instead.`,
 	Example: `  wt dash   Open the live dashboard`,
 	RunE:    runDash,
@@ -62,6 +67,17 @@ func runDash(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+
+	// Nothing else fetches while the dashboard is open, so without this every
+	// row's ⇣N would go stale. After each fetch, clean base worktrees catch up.
+	go func() {
+		for {
+			time.Sleep(dashFetchInterval)
+			if git.Fetch(ctx.Config.Remote, ctx.Config.BaseBranch) == nil {
+				autoFastForwardBases(ctx)
+			}
+		}
+	}()
 
 	gather := func() ([]tui.DashItem, error) {
 		// cwd is read once at start: IsCurrent is a hint, not a correctness need.
@@ -237,6 +253,33 @@ func dashFastForwardBase(ctx *cmdContext, path, branch string) (int, error) {
 	return ab.Behind, nil
 }
 
+// autoFastForwardBases fast-forwards each base-branch worktree that is
+// strictly behind its remote branch, clean, and not mid-rebase, merge,
+// cherry-pick or revert. A fast-forward only adds commits; the guards keep it
+// from carrying someone's uncommitted work along or cutting into an operation.
+// The next refresh shows the result: the sync cell flashes as ⇣N drops.
+func autoFastForwardBases(ctx *cmdContext) {
+	worktrees, err := git.ListWorktrees()
+	if err != nil {
+		return
+	}
+	for _, wt := range worktrees {
+		if !ctx.isBaseBranch(wt.Branch) {
+			continue
+		}
+		changes, err := git.StatusPorcelainIn(wt.Path)
+		if err != nil || len(changes) > 0 || checkMovable(wt.Path, changes, wt.Branch) != nil {
+			continue
+		}
+		ref := ctx.Config.Remote + "/" + wt.Branch
+		ab, err := git.GetAheadBehindIn(wt.Path, ref)
+		if err != nil || ab.Ahead > 0 || ab.Behind == 0 {
+			continue
+		}
+		_ = git.MergeFFIn(wt.Path, ref)
+	}
+}
+
 // gatherCommitDetail loads full metadata + files for one commit. Wraps
 // git.CommitDetailIn and adapts the result into TUI-layer types.
 func gatherCommitDetail(worktreePath, hash string) (tui.DashCommitDetail, error) {
@@ -296,6 +339,9 @@ func firstParagraph(body string) string {
 // search per state covers every branch. It matches the dashboard's own
 // refresh tick, so a small workspace gets fresh PR data on every refresh.
 const dashPRInterval = 15 * time.Second
+
+// dashFetchInterval is how often the dashboard fetches the base branch.
+const dashFetchInterval = 2 * time.Minute
 
 // dashPRMaxInterval caps how stale PR data may get, whatever the branch count.
 const dashPRMaxInterval = 10 * time.Minute
@@ -421,6 +467,11 @@ func gatherDashItems(ctx *cmdContext, cwd string, prs *dashPRs) ([]tui.DashItem,
 		isBase := ctx.isBaseBranch(infos[i].Branch)
 		activity[i] = dashActivity(ctx, infos[i].Path, isBase)
 		if isBase {
+			// A base row counts against its own remote branch: behind means
+			// it needs a fast-forward. Each goroutine writes only its own slot.
+			if ab, err := git.GetAheadBehindIn(infos[i].Path, ctx.Config.Remote+"/"+infos[i].Branch); err == nil {
+				infos[i].Behind, infos[i].Ahead = ab.Behind, ab.Ahead
+			}
 			return
 		}
 		ageDays[i] = git.WorktreeAgeDays(infos[i].Path)

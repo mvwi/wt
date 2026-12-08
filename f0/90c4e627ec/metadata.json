@@ -1,0 +1,45 @@
+{
+  "cli_version": "0.13.4",
+  "checkpoint_id": "f090c4e627ec",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 7,
+  "files_touched": [
+    "CLAUDE.md",
+    "README.md",
+    "internal/cmd/dash.go",
+    "internal/cmd/dash_test.go",
+    "internal/tui/dash.go",
+    "internal/tui/dash_test.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f0/90c4e627ec/0/metadata.json",
+      "transcript": "/f0/90c4e627ec/0/full.jsonl",
+      "compact_transcript": "/f0/90c4e627ec/0/transcript.jsonl",
+      "content_hash": "/f0/90c4e627ec/0/content_hash.txt",
+      "prompt": "/f0/90c4e627ec/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 72,
+    "cache_creation_tokens": 105556,
+    "cache_read_tokens": 3828968,
+    "output_tokens": 18048,
+    "api_call_count": 36
+  },
+  "redaction": {
+    "replacements": 13,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 13,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

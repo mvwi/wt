@@ -1,0 +1,33 @@
+does wt dash show when the trunk branch is behind and needs a fast forward?
+
+---
+
+the thing i'm seeing is the local trunk is getting behind the remote trunk often
+
+---
+
+would auto fastforwarding main be a good idea? assuming no conflicts etc
+
+---
+
+yes
+
+---
+
+make sure you're udating the docs too
+
+---
+
+do we do any animations for things like this on `wt dash`? i'm guessing the number of dots in the timeline for instance will grow and it would be nice if that looked smooth instead of just flashing into existance
+
+---
+
+could we 'animate' it with color?
+
+---
+
+is this overreaching or a good touch?
+
+---
+
+okay skip it then. lets get the rest released

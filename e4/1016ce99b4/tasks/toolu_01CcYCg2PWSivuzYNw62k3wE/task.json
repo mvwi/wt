@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01CcYCg2PWSivuzYNw62k3wE",
+  "agent_id": "af739c53fea16514a",
+  "subagent_type": "general-purpose",
+  "task_description": "Security review of dashboard changes",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 158779,
+    "cache_read_tokens": 1232974,
+    "output_tokens": 16003,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-06T07:48:16.809473-03:00",
+  "completed_at": "2026-12-06T22:29:16.309647-03:00"
+}

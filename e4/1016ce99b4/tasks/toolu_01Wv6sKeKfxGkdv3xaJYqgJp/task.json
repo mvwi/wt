@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01Wv6sKeKfxGkdv3xaJYqgJp",
+  "agent_id": "a2a39f27d119b0e72",
+  "subagent_type": "general-purpose",
+  "task_description": "Cleanup and review dash-ts work",
+  "token_usage": {
+    "input_tokens": 46,
+    "cache_creation_tokens": 181001,
+    "cache_read_tokens": 2921673,
+    "output_tokens": 24838,
+    "api_call_count": 23
+  },
+  "started_at": "2026-12-06T07:05:47.268152-03:00",
+  "completed_at": "2026-12-06T22:29:16.294634-03:00"
+}

@@ -1,0 +1,9 @@
+getting a bunch of these messages in a wt dash pane. ideas? [Image #1] is this a problem with wt?
+
+---
+
+yes, add the guard to both
+
+---
+
+Alright, why don't you make a release for this and then reinstall the local version Once it updates.

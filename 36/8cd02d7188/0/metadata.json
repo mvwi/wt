@@ -1,0 +1,86 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "368cd02d7188",
+  "session_id": "5faf6c43-7a5c-4afc-b6ff-df4abb7c41f9",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-30T20:16:39.984326Z",
+  "branch": "main",
+  "checkpoints_count": 2,
+  "save_step_count": 1,
+  "files_touched": [
+    "CLAUDE.md",
+    "internal/tui/dash.go",
+    "internal/tui/prune.go",
+    "internal/tui/stderr.go",
+    "internal/tui/stderr_test.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-6",
+  "turn_id": "ddf241d302a3",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 115992,
+    "cache_read_tokens": 1417733,
+    "output_tokens": 13792,
+    "api_call_count": 13
+  },
+  "session_token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 115992,
+    "cache_read_tokens": 1417733,
+    "output_tokens": 13792,
+    "api_call_count": 13
+  },
+  "redaction": {
+    "replacements": 3,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 3,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_011jmJJWQzo4EXWg1gfenU7u",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "wt-release"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "ddf241d302a3",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 251,
+        "end": 252,
+        "entry_ids": [
+          "a83dd29a-06a6-49d9-9f9a-47e1b2ee9fb0"
+        ],
+        "tool_use_id": "toolu_011jmJJWQzo4EXWg1gfenU7u"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_011jmJJWQzo4EXWg1gfenU7u"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: wt-release",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 2
+  }
+}

@@ -148,7 +148,7 @@ type DashConfig struct {
 // RunDashboard launches the interactive worktree dashboard. The dashboard owns
 // the terminal until the user presses enter (select) or q/esc/ctrl+c (quit).
 func RunDashboard(cfg DashConfig) (DashResult, error) {
-	final, err := tea.NewProgram(newDashModel(cfg)).Run()
+	final, err := runProgram(newDashModel(cfg))
 	if err != nil {
 		return DashResult{}, err
 	}

@@ -43,7 +43,7 @@ func RunPrunePicker(items []PruneItem) (PruneResult, error) {
 	}
 
 	m := pruneModel{items: items, selected: selected, width: 80}
-	final, err := tea.NewProgram(m).Run()
+	final, err := runProgram(m)
 	if err != nil {
 		return PruneResult{}, err
 	}

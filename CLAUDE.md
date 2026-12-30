@@ -53,6 +53,7 @@ internal/
     dash_flash.go            Change flashes: cells a refresh changed light up, then fade
     graph.go                 Git graph layout: main left to right, a row per branch from its merge-base
     prune.go                 `wt prune` stale-worktree picker
+    stderr.go                runProgram: starts every screen with fd 2 on /dev/null, os.Stderr and crashes in <user cache dir>/wt/tui.log
   ui/                        Terminal output helpers
     ui.go                    Colors, prompts, glyphs, cd hints, Truncate
     spinner.go               Animated spinner for long-running operations
@@ -171,6 +172,7 @@ go vet ./...      # Static analysis
 - A failed step exits non-zero even when earlier steps worked (rename's remote steps, a prune removal): say what was done and what is left, and don't roll back. Agents can't read a warning
 - Run the binary by hand only with `CI=1` and a throwaway `HOME`: the update check calls api.github.com and wt writes caches under the real one
 - Spinners draw nothing when stdout isn't a TTY; never print progress text that would leak into pipes
+- Start a TUI screen with `runProgram` (`internal/tui/stderr.go`), never `tea.NewProgram(...).Run()`: on macOS a forked child can print libmalloc noise to fd 2 before Go redirects it, which lands on the screen
 - TUI tests drive the model directly: `newDashModel(cfg)`, then `Update` with `tea.WindowSizeMsg` / `tea.KeyPressMsg`, and assert on `View().Content` (see `internal/tui/dash_test.go`)
 - Auto-install uses `detectInstallCommand()` from `install.go` — update `knownLockfiles` there when adding new package managers
 
